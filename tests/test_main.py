@@ -32,7 +32,7 @@ def test_defaults_are_the_configuration_we_hand_in():
         "color_jitter": [0.4, 0.4, 0.2, 0.1], "blur_probability": 0.0, "local_crop_area": [0.05, 0.14],
         "degrade_probability": 0.0,
         "backbone": "resnet9", "prototypes": 300, "epsilon": 0.05, "sinkhorn_iterations": 3, "temperature": 0.1,
-        "freeze_prototypes_epochs": 1, "queue_length": 0,
+        "freeze_prototypes_epochs": 1, "queue_length": 0, "mask_ratio": 0.0,
     }
     assert {name: settings[name] for name in expected} == expected
 
@@ -155,6 +155,22 @@ def test_narrow_resnet18_trains_and_exports_a_valid_submission(eval_data, tmp_pa
     assert (tmp_path / "run" / "model.onnx").is_file()
     config = json.loads((tmp_path / "run" / "config.json").read_text())
     assert config["settings"]["backbone"] == "resnet18-narrow"
+
+
+def test_masked_views_change_training_and_repeat_with_the_same_seed(eval_data, tmp_path):
+    default = train(eval_data, tmp_path / "default", "--epochs", "1")
+    masked = train(eval_data, tmp_path / "masked", "--epochs", "1", "--mask-ratio", "0.5")
+    masked_again = train(eval_data, tmp_path / "again", "--epochs", "1", "--mask-ratio", "0.5")
+    assert masked[0]["loss"] != default[0]["loss"]
+    assert masked[0]["loss"] == masked_again[0]["loss"]
+    assert masked[0]["score"] == masked_again[0]["score"]
+
+
+@pytest.mark.parametrize("ratio", ["-0.1", "1"])
+def test_mask_ratio_is_checked_before_anything_is_written(eval_data, tmp_path, ratio):
+    with pytest.raises(ValueError, match="--mask-ratio"):
+        train(eval_data, tmp_path / "run", "--mask-ratio", ratio)
+    assert not (tmp_path / "run").exists()
 
 
 @pytest.mark.parametrize("area", [("0", "0.14"), ("0.4", "0.14"), ("0.14", "1.5")])

@@ -11,6 +11,12 @@ With small batches, a batch has too few crops to spread evenly over all prototyp
 ``FeatureQueue`` then adds the projections of recent batches to Sinkhorn's input, as the
 paper does for its small-batch runs.
 
+Optionally (``main.py --mask-ratio``), every global crop also gets a copy with some of its
+patches hidden (``mask_patches``). The copy must predict the same targets as the crops it
+comes from, so the encoder has to infer the hidden parts from the rest of the image. This
+extends SwAV in the spirit of Masked Siamese Networks (Assran et al., 2022), but keeps
+SwAV's Sinkhorn targets and needs no teacher network.
+
 Only ``SwAVModel.backbone`` is exported for the challenge. The projector, the prototypes
 and the queue exist for the training objective alone.
 """
@@ -31,6 +37,37 @@ NARROW_RESNET18_WIDTHS = (40, 80, 160, 320)  # channels of the four stages
 # stable-pretraining's Resnet9 uses this BatchNorm momentum, so the running statistics follow the last
 # backbone pass (see SwAVModel.embed_crops). The narrow ResNet18 uses the same value.
 BATCHNORM_MOMENTUM = 0.9
+# Side length in pixels of the square patches that mask_patches hides. The ResNet9's last feature map
+# has one position per 8x8 pixels (12x12 for a 96-pixel image), so a hidden patch matches one position.
+MASK_PATCH_SIZE = 8
+
+
+def mask_patches(images, ratio, generator):
+    """Copy of ``images`` in which a random share of square patches is set to zero.
+
+    The images are normalised with the ImageNet mean and standard deviation, so zero is the mean
+    colour. Every image gets its own patches, and exactly ``round(ratio * num_patches)`` of them,
+    so all images of a batch are hidden equally much.
+
+    Args:
+        images: Tensor [batch_size, 3, height, width]; height and width multiples of ``MASK_PATCH_SIZE``.
+        ratio: Share of the patches to hide, in [0, 1).
+        generator: CPU ``torch.Generator`` the patches are drawn from. A generator of its own keeps
+            the augmentations, which draw from torch's global generator, unchanged.
+
+    Returns:
+        Tensor of the same shape, device and type; ``images`` itself is left unchanged.
+    """
+    batch_size, _, height, width = images.shape
+    rows, columns = height // MASK_PATCH_SIZE, width // MASK_PATCH_SIZE
+    if rows * MASK_PATCH_SIZE != height or columns * MASK_PATCH_SIZE != width:
+        raise ValueError(f"image size {height}x{width} is not a multiple of {MASK_PATCH_SIZE}")
+    num_hidden = round(ratio * rows * columns)
+    order = torch.rand(batch_size, rows * columns, generator=generator).argsort(dim=1)
+    keep = torch.ones(batch_size, rows * columns).scatter_(1, order[:, :num_hidden], 0.0)
+    keep = keep.view(batch_size, 1, rows, columns).repeat_interleave(MASK_PATCH_SIZE, dim=2)
+    keep = keep.repeat_interleave(MASK_PATCH_SIZE, dim=3)
+    return images * keep.to(device=images.device, dtype=images.dtype)
 
 
 class BasicBlock(nn.Module):
@@ -139,36 +176,44 @@ class SwAVModel(nn.Module):
         """Rescale every prototype to unit length. Call this before each training step."""
         self.prototypes.weight.copy_(F.normalize(self.prototypes.weight, dim=1))
 
-    def embed_crops(self, crops):
+    def embed_crops(self, crops, num_masked=0):
         """Embed all crops with the backbone, one backbone pass per crop resolution.
 
         The smallest resolution goes first. The backbones' BatchNorm layers use
         ``momentum=0.9``, so their running statistics, which the exported model uses,
         come almost entirely from the last pass. Ending on the global crops keeps those
-        statistics at the 96-pixel resolution the evaluator uses.
+        statistics at the 96-pixel resolution the evaluator uses. Masked crops get a pass
+        of their own before the unmasked crops of their resolution, so the exported
+        statistics never come from masked images.
 
         Args:
             crops: List of crop batches, each of shape [batch_size, 3, size, size].
+            num_masked: How many trailing entries of ``crops`` are masked (``mask_patches``).
 
         Returns:
             Tensor of shape [num_crops * batch_size, backbone output size], in the order of ``crops``.
         """
+        def pass_key(index):  # sorts by resolution, and masked crops before unmasked ones
+            return crops[index].shape[-1], index < len(crops) - num_masked
+
         embeddings_per_crop = [None] * len(crops)
-        for resolution in sorted({crop.shape[-1] for crop in crops}):
-            crop_indices = [index for index, crop in enumerate(crops) if crop.shape[-1] == resolution]
+        for key in sorted({pass_key(index) for index in range(len(crops))}):
+            crop_indices = [index for index in range(len(crops)) if pass_key(index) == key]
             embeddings = self.backbone(torch.cat([crops[index] for index in crop_indices]))
             for index, crop_embeddings in zip(crop_indices, embeddings.chunk(len(crop_indices))):
                 embeddings_per_crop[index] = crop_embeddings
         return torch.cat(embeddings_per_crop)
 
-    def forward(self, crops):
+    def forward(self, crops, num_masked=0):
         """Project every crop onto the unit sphere and score it against every prototype.
 
         All crops go through the projector together, so its BatchNorm sees global and
         local crops alike, as in the original implementation.
 
         Args:
-            crops: List of crop batches as yielded by ``swav_data.make_train_loader``.
+            crops: List of crop batches as yielded by ``swav_data.make_train_loader``,
+                optionally followed by ``num_masked`` masked copies of global crops.
+            num_masked: See ``embed_crops``.
 
         Returns:
             Two lists with one entry per crop, in the order of ``crops``:
@@ -177,7 +222,7 @@ class SwAVModel(nn.Module):
             similarities, so they lie in [-1, 1].
         """
         batch_size = crops[0].shape[0]
-        projections = F.normalize(self.projector(self.embed_crops(crops)), dim=1)
+        projections = F.normalize(self.projector(self.embed_crops(crops, num_masked)), dim=1)
         crop_scores = self.prototypes(projections)
         return list(projections.split(batch_size)), list(crop_scores.split(batch_size))
 
@@ -270,7 +315,8 @@ def swav_loss(crop_scores, num_global_crops, epsilon, num_iterations, temperatur
     Targets come from the global crops only; the paper found that targets from small crops
     hurt transfer. Each target is predicted by every other crop of the same image, global
     or local. With 2 global and 4 local crops this gives 2 x 5 = 10 cross-entropy terms,
-    and the loss is their mean.
+    and the loss is their mean. Masked copies of the global crops (``mask_patches``),
+    appended after the local crops, are further predictors: with two of them, 2 x 7 = 14 terms.
 
     Args:
         crop_scores: Scores per crop as returned by ``SwAVModel.forward``, global crops first.

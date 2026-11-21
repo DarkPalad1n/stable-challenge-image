@@ -51,7 +51,7 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 | Head | Projector 1024-1024-128, then prototypes (default 300) |
 | Crops | 2 global (96 px, scale 0.14-1) + 4 local (48 px, scale 0.05-0.14; set with `--local-crop-area`) |
 | Augmentation | Colour jitter 0.4, 0.4, 0.2, 0.1 (p = 0.8), grayscale; no blur, no solarize. Option `--degrade-probability` (default 0, off): each crop is degraded with this chance by Gaussian noise (sigma 0.02-0.10), blur (radius 0.5-2 px) or a lower resolution (0.33-0.75 of the side), one of them at random; JPEG is left out so the shift score keeps one unseen shift; 0.3 and 0.6 tested, 0.3 is the best configuration (4.5) |
-| SwAV | Sinkhorn epsilon 0.05, 3 iterations (log space), temperature 0.1; prototypes frozen in epoch 1; targets from the global crops only |
+| SwAV | Sinkhorn epsilon 0.05, 3 iterations (log space), temperature 0.1; prototypes frozen in epoch 1; targets from the global crops only. Option `--mask-ratio` (default 0, off): masked copies of the global crops as extra predictors (4.6) |
 | Optimiser | AdamW, learning rate 5e-4, weight decay 0.05, constant. Optional: `--warmup-epochs` and `--lr-schedule cosine` (tested, worse) |
 | Defaults in `main.py` | Batch 128, 200 epochs, seed 0; data loading in the main process. To be raised to 800 epochs (section 6) |
 | Data | `data/train.parquet` only, labels never in the loss, no pretrained weights |
@@ -366,6 +366,27 @@ The `b128-e800-degrade0.6` differences pair seeds 0-2 of `b128-e800` (clean 0.74
   The leaderboard rewards robustness that our clean scorers do not see. Its gain (1.6 points) is much
   smaller than the local shift gain (9 points), so it contains such shifts at most in part, or other
   ones; which, we do not know.
+
+### 4.6 Masked views (`--mask-ratio`, branch `masking`, planned)
+
+Every global crop gets a copy in which a share of its 144 patches of 8x8 pixels is set to zero (the
+mean colour after normalisation). Like a local crop, the copy predicts the Sinkhorn targets of both
+global crops; the loss is unchanged and has 14 instead of 10 terms. The encoder has to infer the
+hidden parts from the rest of the image. This follows the idea of Masked Siamese Networks (Assran et
+al., 2022), which match a masked view to the prototype assignment of an unmasked one, but keeps
+SwAV's Sinkhorn targets and needs no teacher network. On a CNN the masked copy is close to random
+erasing; the patch grid matches the ResNet9's last feature map (12x12), so a later step can give each
+hidden position its own Sinkhorn target.
+
+- Details: the masked copies have a backbone pass of their own before the unmasked global crops, so
+  the exported BatchNorm statistics never come from masked images; the hidden patches are drawn from
+  a generator of their own, so the augmentations stay the same as without masking. A training step
+  takes about 1.7 times as long (two more 96-pixel passes).
+- Screen: ratio 0.3 and 0.6, each with `--degrade-probability 0.3`, 800 epochs, seeds 0-2, paired
+  with `b128-e800-degrade0.3`.
+- Prediction, fixed before the runs: if the masked copies work as in label-efficient learning, the
+  few-shot part rises most and the challenge score ends at least 2 SE above `b128-e800-degrade0.3`;
+  if they only act like random erasing, the change is at most about 1 point either way.
 
 ## 5. Leaderboard uploads
 

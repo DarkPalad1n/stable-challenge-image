@@ -98,6 +98,10 @@ def parse_arguments(argv=None):
                                     "0 = no queue, otherwise a multiple of --batch-size")
     swav_settings.add_argument("--queue-start-epoch", type=int, default=2,
                                help="epoch in which the queue starts filling; it is used once full")
+    swav_settings.add_argument("--mask-ratio", type=float, default=0.0,
+                               help="if above 0, every global crop also gets a copy in which this share of its "
+                                    f"{swav.MASK_PATCH_SIZE}x{swav.MASK_PATCH_SIZE}-pixel patches is hidden; the "
+                                    "copies predict the global crops' targets like the local crops do. 0 = off")
     return parser.parse_args(argv)
 
 
@@ -153,9 +157,13 @@ def main(argv=None):
         raise ValueError(f"--local-crop-area {smallest_area} {largest_area} must satisfy 0 < MIN <= MAX <= 1")
     if not 0 <= args.degrade_probability <= 1:
         raise ValueError(f"--degrade-probability {args.degrade_probability} must lie in [0, 1]")
+    if not 0 <= args.mask_ratio < 1:
+        raise ValueError(f"--mask-ratio {args.mask_ratio} must lie in [0, 1)")
     args.output.mkdir(parents=True, exist_ok=False)
     device = training.resolve_device(args.device)
     training.seed_everything(args.seed)
+    # The hidden patches come from a generator of their own, so the augmentations stay the same.
+    mask_generator = torch.Generator().manual_seed(args.seed) if args.mask_ratio > 0 else None
     save_json(args.output / "config.json", run_config(args, device))
 
     loader = swav_data.make_train_loader(args.data, args.batch_size, args.seed, args.num_workers,
@@ -181,6 +189,8 @@ def main(argv=None):
             freeze_prototypes=epoch <= args.freeze_prototypes_epochs,
             queue=queue if epoch >= args.queue_start_epoch else None,
             scheduler=scheduler,
+            mask_ratio=args.mask_ratio,
+            mask_generator=mask_generator,
         )
         record = {"epoch": epoch, "loss": round(mean_loss, 4), "train_seconds": round(time.time() - epoch_start, 1)}
         if is_evaluation_epoch(epoch, args):

@@ -99,6 +99,84 @@ def test_backbone_sees_global_crops_last(backbone):
     assert resolutions_seen == [48, 96]
 
 
+@pytest.mark.parametrize("backbone", swav.BACKBONES)
+def test_masked_crops_get_their_own_pass_before_the_unmasked_global_crops(backbone):
+    # The exported BatchNorm statistics come from the last pass, so it must hold the unmasked global crops only.
+    model = swav.SwAVModel(NUM_PROTOTYPES, backbone)
+    passes = []
+    model.backbone.register_forward_hook(lambda module, inputs, output: passes.append(inputs[0]))
+    crops = random_crops()
+    masked = [swav.mask_patches(crop, 0.5, torch.Generator().manual_seed(0)) for crop in crops[:NUM_GLOBAL_CROPS]]
+    model(crops + masked, num_masked=len(masked))
+    assert [batch.shape[-1] for batch in passes] == [48, 96, 96]
+    torch.testing.assert_close(passes[1], torch.cat(masked))
+    torch.testing.assert_close(passes[2], torch.cat(crops[:NUM_GLOBAL_CROPS]))
+
+
+def test_masked_crops_get_scores_in_input_order():
+    model = swav.SwAVModel(NUM_PROTOTYPES).eval()
+    crops = random_crops()
+    masked = [swav.mask_patches(crop, 0.5, torch.Generator().manual_seed(0)) for crop in crops[:NUM_GLOBAL_CROPS]]
+    _, scores_with_masked = model(crops + masked, num_masked=len(masked))
+    _, scores_without = model(crops)
+    assert len(scores_with_masked) == len(crops) + len(masked)
+    for with_masked, without in zip(scores_with_masked, scores_without):  # eval mode: no batch statistics
+        torch.testing.assert_close(with_masked, without)
+    _, masked_alone = model(masked)
+    torch.testing.assert_close(torch.cat(scores_with_masked[len(crops):]), torch.cat(masked_alone))
+
+
+@pytest.mark.parametrize("ratio", [0.3, 0.6])
+def test_mask_hides_the_given_share_of_patches_in_every_image(ratio):
+    images = torch.randn(4, 3, 96, 96) + 5  # no pixel is zero before masking
+    masked = swav.mask_patches(images, ratio, torch.Generator().manual_seed(0))
+    patches = masked.view(4, 3, 12, swav.MASK_PATCH_SIZE, 12, swav.MASK_PATCH_SIZE)
+    hidden = (patches == 0).all(dim=(1, 3, 5))  # [4, 12, 12]
+    assert hidden.sum(dim=(1, 2)).tolist() == [round(ratio * 144)] * 4
+    visible = ~hidden[:, None, :, None, :, None].expand_as(patches)
+    torch.testing.assert_close(patches[visible], images.view_as(patches)[visible])
+    assert not torch.equal(hidden[0], hidden[1])  # every image gets its own patches
+
+
+def test_mask_leaves_its_input_unchanged_and_repeats_with_the_same_generator():
+    images = torch.randn(2, 3, 48, 48)
+    original = images.clone()
+    first = swav.mask_patches(images, 0.5, torch.Generator().manual_seed(1))
+    second = swav.mask_patches(images, 0.5, torch.Generator().manual_seed(1))
+    torch.testing.assert_close(images, original)
+    torch.testing.assert_close(first, second)
+    torch.testing.assert_close(swav.mask_patches(images, 0.0, torch.Generator()), images)
+
+
+def test_mask_does_not_draw_from_the_global_generator():
+    # The augmentations draw from torch's global generator; masking must leave their random numbers unchanged.
+    state = torch.get_rng_state()
+    swav.mask_patches(torch.randn(2, 3, 96, 96, generator=torch.Generator()), 0.5, torch.Generator().manual_seed(0))
+    assert torch.equal(torch.get_rng_state(), state)
+
+
+def test_mask_rejects_images_that_do_not_split_into_patches():
+    with pytest.raises(ValueError, match="multiple"):
+        swav.mask_patches(torch.randn(1, 3, 50, 50), 0.5, torch.Generator())
+
+
+def test_loss_counts_masked_copies_as_predictors_only():
+    # 2 global, 4 local and 2 masked crops: targets from the 2 global crops, each predicted by the 7 others.
+    crop_scores = [random_scores(seed) for seed in range(NUM_GLOBAL_CROPS + NUM_LOCAL_CROPS + 2)]
+
+    def cross_entropy(target_index, predictor_index):
+        targets = swav.sinkhorn(crop_scores[target_index], EPSILON, NUM_ITERATIONS)
+        log_predictions = F.log_softmax(crop_scores[predictor_index] / TEMPERATURE, dim=1)
+        return -(targets * log_predictions).sum(dim=1).mean()
+
+    pairs = [(target, predictor) for target in range(NUM_GLOBAL_CROPS) for predictor in range(len(crop_scores))
+             if predictor != target]
+    assert len(pairs) == 14
+    expected = torch.stack([cross_entropy(*pair) for pair in pairs]).mean()
+    loss = swav.swav_loss(crop_scores, NUM_GLOBAL_CROPS, EPSILON, NUM_ITERATIONS, TEMPERATURE)
+    torch.testing.assert_close(loss, expected)
+
+
 def test_prototypes_have_unit_length_after_normalisation():
     model = swav.SwAVModel(NUM_PROTOTYPES)
     with torch.no_grad():
