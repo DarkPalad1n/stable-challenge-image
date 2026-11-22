@@ -68,7 +68,7 @@
     "sha256": "5728484726aaeb9ea710a0d0bb112175cbfd47c317733aaafd91057555795528",
     "challenge_score": 0.7669,
     "main_score": 0.7653,
-    "leaderboard_score": null,
+    "leaderboard_score": 0.647,
     "note": "masked views 0.3 + degradation 0.3, seed 0 by rule; predicted 0.618-0.624 (clean-score lines) vs about 0.64-0.645 if robustness counts"
   }
 ]

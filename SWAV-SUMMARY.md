@@ -7,15 +7,20 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 ## Short version
 
 - **Best measured configuration: batch 128, constant learning rate, 800 epochs, degraded training
-  crops (`--degrade-probability 0.3`).** Local challenge score 0.764 +/- 0.002 over 5 seeds, +1.3
-  points (SE 0.5) over the same seeds without degradation, ahead for every seed; `main.py` score also
-  +1.3 (SE 0.4). Under degraded test images it gains +9.3 points (SE 0.3), and +6.7 under JPEG
-  compression, which training never applies (4.5). Galaxy10, the weakest domain, gains most (+2.7
-  in-domain, +3.4 few-shot).
-- **Leaderboard:** the degradation upload scored **0.6397**, our best so far: 1.6 points above the
-  1600-epoch upload although both have the same local clean score (0.765 against 0.766), and about
-  2 points above what the clean-score line predicted (0.617-0.621). The leaderboard rewards
-  robustness that our clean scorers do not see.
+  crops and masked views (`--degrade-probability 0.3 --mask-ratio 0.3`).** Local challenge score
+  0.768 over seeds 0-2. Against degradation alone it is about equal on clean images (+0.3, SE 0.1;
+  `main.py` score -0.2) and more robust: +1.9 points (SE 0.4) on the shift mean and +3.1 under JPEG
+  compression (4.6). Its upload scored **0.647**, our best leaderboard score.
+- **Degradation:** degrading 30% of the training crops (`--degrade-probability 0.3`) gives 0.764
+  +/- 0.002 over 5 seeds, +1.3 points (SE 0.5) over the same seeds without it, ahead for every seed;
+  `main.py` score also +1.3 (SE 0.4). Under degraded test images it gains +9.3 points (SE 0.3), and
+  +6.7 under JPEG compression, which training never applies (4.5). Galaxy10, the weakest domain,
+  gains most (+2.7 in-domain, +3.4 few-shot).
+- **Leaderboard:** the degradation upload scored 0.6397, 1.6 points above the 1600-epoch upload
+  although both have the same local clean score (0.765 against 0.766); the masked-views upload
+  scored 0.647, again with the same clean score (0.767). Both lie about 2-3 points above what the
+  clean-score lines predicted. The leaderboard rewards robustness that our clean scorers do not see,
+  and the shift mean tracks it better than the clean score (5).
 - **Previous plateau:** without degradation every long run ends at about 0.75-0.76, whatever we
   change: 800 or 1600 epochs (0.751 and 0.759, the difference is not significant), Sinkhorn epsilon
   0.05 or 0.03, larger local crops, or a larger encoder (narrow ResNet18). A cosine schedule ends
@@ -32,10 +37,11 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 - **Sinkhorn epsilon:** sharper targets learn faster. At 200 epochs epsilon 0.01-0.03 beats the
   paper's 0.05 by about 3 points (about 7 SE); at 800 epochs the difference is gone (+0.3). Epsilon
   0.1 collapses (0.270, below the untrained encoder), as the SwAV paper warns.
-- **Proxy check:** six scored uploads. Pearson with the leaderboard 0.935 for the challenge score and
-  0.970 for the `main.py` score (Spearman 0.89 and 0.94); before the degradation upload both were
-  above 0.95. The leaderboard compresses differences: one local point is worth about 0.4-0.5
-  leaderboard points.
+- **Proxy check:** seven scored uploads. Pearson with the leaderboard 0.917 for the challenge score and
+  0.950 for the `main.py` score (Spearman 0.93 and 0.81); before the degradation upload both were
+  above 0.95. Over the five uploads trained for 800 epochs or more, the shift mean correlates with the
+  leaderboard much better than the clean score (Pearson 0.96 against 0.71; 5 points only). The
+  leaderboard compresses differences: one local point is worth about 0.4-0.5 leaderboard points.
 - **What hurts:** stronger colour jitter (-2.3), blur (-1.4), learning rate 1e-3 instead of 5e-4
   (-2.2), a feature queue (-3.6, laptop phase), cosine decay instead of a constant rate (-1.4); larger
   local crops for Galaxy10 few-shot (-3.9).
@@ -135,10 +141,11 @@ Floor: the untrained ResNet9 for seeds 0-5 (`make_random_init.py`, CPU, so the s
 start of every Hydra run of that seed) scores 0.386 +/- 0.011 (challenge) and 0.366 (`main.py`). For
 seeds 0-2 the files are byte-identical to the laptop ones.
 
-### 4.2 Second wave, 2026-11-12 to 2026-11-21 (all batch 128, means over seeds 0-5)
+### 4.2 Second wave, 2026-11-12 to 2026-11-22 (all batch 128, means over seeds 0-5)
 
 | Configuration | Changed setting | Challenge score | `main.py` score | GPU |
 |---|---|---:|---:|---|
+| `b128-e800-degrade0.3-mask0.3` | 800 epochs, degrade probability 0.3, mask ratio 0.3 | **0.768** (seeds 0-2) | 0.764 (seeds 0-2) | L40S |
 | `b128-e800-degrade0.3` | 800 epochs, degrade probability 0.3 | **0.764 +/- 0.002** (5 seeds) | **0.762 +/- 0.005** | RTX A6000 (s0-2), Titan RTX (s4-5) |
 | `b128-e800-degrade0.6` | 800 epochs, degrade probability 0.6 | 0.760 +/- 0.012 (seeds 0-2) | 0.747 +/- 0.005 | L40 |
 | `b128-e1600` | 1600 epochs | 0.759 +/- 0.010 | 0.754 +/- 0.011 | Titan RTX (s0-2), RTX A6000 (s3-5) |
@@ -191,6 +198,7 @@ every 100 for `b128-e1600`):
 | `b128-e800-r18` | 0.539 | 0.604 | 0.677 | 0.710 | 0.728 | 0.734 | 0.746 | 0.747 | 0.751 | | | | |
 | `b128-e1600` | | 0.604 | 0.683 | 0.713 | 0.729 | 0.738 | 0.744 | 0.745 | 0.749 | 0.751 | 0.756 | 0.762 | 0.759 |
 | `b128-e800-degrade0.3` (5 seeds) | 0.519 | 0.594 | 0.687 | 0.721 | 0.739 | 0.742 | 0.752 | 0.755 | 0.764 | | | | |
+| `b128-e800-degrade0.3-mask0.3` (seeds 0-2) | 0.570 | 0.648 | 0.725 | 0.747 | 0.752 | 0.762 | 0.768 | 0.772 | 0.768 | | | | |
 
 The cosine curve's points before epoch 800 are not runs of that length: its learning rate depends on
 the planned 800 epochs. Paired with the same 5 seeds of `b128-e800`, the degradation run is behind
@@ -222,6 +230,7 @@ epoch 350 on +0.3 to +1.3).
 | Larger encoder? | `b128-e800-r18` vs `b128-e800` | +0.1 (0.4) | No difference by challenge score; `main.py` score +1.4 (0.4) |
 | Degraded training crops? | `b128-e800-degrade0.3` vs `b128-e800` (seeds 0-2, 4, 5, paired) | +1.3 (0.5) | Helps, every seed ahead; `main.py` score +1.3 (0.4); shift mean +9.3 (0.3) |
 | | `b128-e800-degrade0.6` vs `b128-e800` (seeds 0-2, paired) | +1.4 (1.1) | Not significant on clean images (`main.py` score -0.2, SE 0.8); shift mean +9.6 (0.9) |
+| Masked views? | `b128-e800-degrade0.3-mask0.3` vs `b128-e800-degrade0.3` (seeds 0-2, paired) | +0.3 (0.1) | About equal on clean images (`main.py` score -0.2, SE 0.1); shift mean +1.9 (0.4); far ahead early (+5.6 at epoch 150) |
 | Number of prototypes? | `k100-e30` vs `baseline-e30` | -0.6 (0.6) | No measurable difference |
 | | `k1000-e30` vs `baseline-e30` | -1.0 (0.8) | No measurable difference |
 | Blur? | `blur-e30` vs `baseline-e30` | -1.4 (0.5) | Hurts, mostly few-shot |
@@ -367,7 +376,7 @@ The `b128-e800-degrade0.6` differences pair seeds 0-2 of `b128-e800` (clean 0.74
   smaller than the local shift gain (9 points), so it contains such shifts at most in part, or other
   ones; which, we do not know.
 
-### 4.6 Masked views (`--mask-ratio`, branch `masking`, planned)
+### 4.6 Masked views (`--mask-ratio`, branch `masking`, 2026-11-21 to 2026-11-22)
 
 Every global crop gets a copy in which a share of its 144 patches of 8x8 pixels is set to zero (the
 mean colour after normalisation). Like a local crop, the copy predicts the Sinkhorn targets of both
@@ -382,11 +391,58 @@ hidden position its own Sinkhorn target.
   the exported BatchNorm statistics never come from masked images; the hidden patches are drawn from
   a generator of their own, so the augmentations stay the same as without masking. A training step
   takes about 1.7 times as long (two more 96-pixel passes).
-- Screen: ratio 0.3 and 0.6, each with `--degrade-probability 0.3`, 800 epochs, seeds 0-2, paired
-  with `b128-e800-degrade0.3`.
+- Screen: planned with ratios 0.3 and 0.6; for time, only ratio 0.3 was run, with
+  `--degrade-probability 0.3`, 800 epochs, seeds 0-2 (L40S), paired with `b128-e800-degrade0.3`. A
+  400-epoch run of the same setting (Titan RTX) gave an early look.
 - Prediction, fixed before the runs: if the masked copies work as in label-efficient learning, the
   few-shot part rises most and the challenge score ends at least 2 SE above `b128-e800-degrade0.3`;
   if they only act like random erasing, the change is at most about 1 point either way.
+
+Results at epoch 800, means over seeds 0-2, difference paired by seed in points (SE) and the
+smallest difference of a single seed:
+
+| Measure | `b128-e800-degrade0.3` | `b128-e800-degrade0.3-mask0.3` | Difference (SE) | Smallest |
+|---|---:|---:|---:|---:|
+| Challenge score (clean) | 0.765 | 0.768 | +0.3 (0.1) | +0.1 |
+| `main.py` score | 0.766 | 0.764 | -0.2 (0.1) | -0.4 |
+| In-domain / few-shot | 0.772 / 0.759 | 0.771 / 0.765 | -0.1 (0.3) / +0.6 (0.5) | |
+| EuroSAT in-domain / few-shot | 0.892 / 0.870 | 0.899 / 0.882 | +0.7 (0.4) / +1.2 (0.5) | |
+| Galaxy10 in-domain / few-shot | 0.610 / 0.584 | 0.593 / 0.586 | -1.7 (0.9) / +0.2 (1.4) | |
+| Imagenette in-domain / few-shot | 0.813 / 0.823 | 0.822 / 0.826 | +0.9 (1.5) / +0.3 (0.4) | |
+| Noise 0.05 / 0.10 | 0.751 / 0.721 | 0.763 / 0.743 | +1.2 (0.4) / +2.1 (0.6) | |
+| Blur radius 1 / 2 | 0.758 / 0.729 | 0.767 / 0.754 | +0.9 (0.4) / +2.4 (0.7) | |
+| Downsampled to 48 / 32 px | 0.749 / 0.732 | 0.766 / 0.749 | +1.7 (0.2) / +1.6 (0.2) | |
+| JPEG quality 20 (in neither training) | 0.677 | 0.707 | +3.1 (0.6) | +1.9 |
+| **Mean over the shifts** | 0.731 | **0.750** | **+1.9 (0.4)** | +1.4 |
+
+Training curve (challenge score, seeds 0-2, difference paired by seed): +5.1 to +5.6 points at epochs
+50-150, +2.6 to +3.6 at 200-300, +1.3 to +2.1 from 350 to 750, and +0.3 at 800. Between epochs 750
+and 800 the degradation run rises by 0.9 while the masked run drops by 0.3, so the end point is the
+least favourable point of the curve; averaged over epochs 600-800 the masked run leads by 1.3. The
+400-epoch run gave the same picture at epoch 400 (seeds 1 and 2: clean +1.2, shift mean +2.1).
+
+- Faster per epoch, not per unit of compute: a masked epoch costs about 1.7 times as much. The masked
+  run reaches 0.747 at epoch 300, about the compute of 510 plain epochs; the degradation run reaches
+  0.747 between epochs 550 and 600. Measured in compute, the masked run is at most a little faster.
+- On clean images the end gain is small: +0.3 at epoch 800, about +1.3 over the last 200 epochs. The
+  0.3 points are formally 3 SE, but an SE from three differences is unreliable and the `main.py`
+  score moves the other way. In substance this is the second branch of the prediction (at most about
+  1 point); the direction on few-shot (+0.6 against -0.1 in-domain) fits the first, but is not
+  significant.
+- Robustness rises at every shift and for every seed (shift mean at least +1.4), most under JPEG
+  compression (+3.1), which neither the degradation nor the masking applies. Hiding parts of a view
+  seems to make the encoder rely less on any single local detail.
+- Galaxy10 in-domain drops (-1.7, SE 0.9), EuroSAT gains (+1.2 few-shot). Our reading, not tested:
+  a galaxy is a small object in the centre of the image, so hidden patches often cover the object
+  itself; a satellite image is uniform texture, so hidden patches can be inferred from their
+  surroundings.
+- Leaderboard: seed 0 was uploaded on 2026-11-21. Prediction, fixed before the refresh: 0.618-0.624
+  from the clean-score lines, about 0.64-0.645 if robustness counts, and below 0.63 against the
+  robustness reading. Result: **0.647**, our best, 0.7 above the degradation upload with the same
+  clean score (0.767 against 0.765).
+- Open: whether the gain comes from the masking or only from two more views per step (a control with
+  two unmasked extra copies would tell), other mask ratios, and the patch-level step: a Sinkhorn
+  target for every hidden position of the 12x12 feature map.
 
 ## 5. Leaderboard uploads
 
@@ -402,7 +458,8 @@ one record per upload (file hash, both local scores, the leaderboard score once 
 | 2026-11-14 | `b128-e800`, seed 5, kept model of epoch 100 | 0.592 | 0.616 | 0.5520 |
 | 2026-11-16 | `b128-e1600`, seed 0 | 0.766 | 0.768 | 0.6233 |
 | 2026-11-19 | `b128-e800-r18`, seed 0 (narrow ResNet18) | 0.755 | 0.765 | 0.6173 |
-| 2026-11-20 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.767 | **0.6397** |
+| 2026-11-20 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.767 | 0.6397 |
+| 2026-11-21 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.765 | **0.6470** |
 
 All files passed `test_submission.py` (13.3 MiB; the ResNet18 16.7 MiB). The 2026-11-12 seed was the best of six by local
 score; the 2026-11-13 seed was the first to finish; from 2026-11-16 on we upload seed 0 by rule. The
@@ -417,6 +474,23 @@ Correlation over the scored uploads (`proxy_validation.py report`; slopes from a
 | `main.py` score | 4 (to 2026-11-16) | 0.992 | 1.000 | 0.49 |
 | Challenge score | 6 | 0.935 | 0.886 | 0.45 |
 | `main.py` score | 6 | 0.970 | 0.943 | 0.52 |
+| Challenge score | 7 | 0.917 | 0.929 | 0.49 |
+| `main.py` score | 7 | 0.950 | 0.811 | 0.55 |
+
+The shift mean (4.5) was measured for the five uploads trained for 800 epochs or more:
+
+| Upload | Clean challenge score | Shift mean | Leaderboard |
+|---|---:|---:|---:|
+| `b128-e800`, seed 5 | 0.761 | 0.644 | 0.6157 |
+| `b128-e1600`, seed 0 | 0.766 | 0.642 | 0.6233 |
+| `b128-e800-r18`, seed 0 | 0.755 | 0.657 | 0.6173 |
+| `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.733 | 0.6397 |
+| `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.747 | 0.6470 |
+
+Over these five, the shift mean correlates with the leaderboard far better than the clean score
+(Pearson 0.96 against 0.71; Spearman 0.70 against 0.80). Its slope is small (about 0.26 leaderboard
+points per shift-mean point), so the leaderboard does not consist of such shifts alone. Five points
+are a hint, not proof.
 
 - The local scores ranked the first four uploads in the leaderboard's order. The degradation upload
   breaks it: its local scores are about those of the 1600-epoch upload (slightly lower by both), but
@@ -433,7 +507,9 @@ Correlation over the scored uploads (`proxy_validation.py report`; slopes from a
 - For the ResNet18 upload the two lines predict different scores, fixed before the refresh: 0.612
   from the challenge score, 0.623 from the `main.py` score. It scored 0.6173, between the two.
 - For the degradation upload both lines predicted 0.617-0.621; it scored 0.6397 (4.5).
-- Six points are still weak evidence. More points, for example from the group's other methods scored
+- For the masked-views upload the lines predicted 0.618-0.624, the robustness reading about
+  0.64-0.645; it scored 0.6470 (4.6).
+- Seven points are still weak evidence. More points, for example from the group's other methods scored
   with the same `challenge_score.py` and `shift_score.py`, would make the check stronger.
 
 ## 6. Open points and next steps
@@ -443,26 +519,33 @@ Correlation over the scored uploads (`proxy_validation.py report`; slopes from a
    upload scored 0.6173, below the 1600-epoch ResNet9 upload (0.6233), so the leaderboard gives no
    reason to switch. The group's DINO track describes the same layout; sharing the exact code with
    the group is still open.
-2. **`main.py` defaults:** still batch 128, 200 epochs and no degradation. To change to 800 epochs
-   (decision 2026-11-16) and, if the group agrees, `--degrade-probability 0.3` (4.5). Epsilon can stay
+2. **`main.py` defaults:** still batch 128, 200 epochs, no degradation and no masking. To change to
+   800 epochs (decision 2026-11-16) and, if the group agrees, `--degrade-probability 0.3` (4.5) and
+   `--mask-ratio 0.3` (4.6). Epsilon can stay
    at the paper's 0.05, since 0.03 makes no difference at 800 epochs. Still to do: confirm the recipe
    exactly as handed in (defaults, so no loader workers) once with seeds 0-5 on Hydra.
 3. **Retrain budget:** unknown; treated as no constraint for now (decision 2026-11-12). 800 epochs take
    about 4.5 hours on an L40 or RTX A6000 and 8.5-9 hours on a Titan RTX. If the budget turns out to
-   be tight, epsilon 0.03 reaches the same level in fewer epochs (0.746 at epoch 550).
+   be tight, epsilon 0.03 reaches the same level in fewer epochs (0.746 at epoch 550). Masking makes
+   each epoch about 1.7 times as long: 800 epochs took 6 hours on an L40S, and 400 epochs 5.7 hours
+   on a Titan RTX.
 4. **Proxy:** our scorer tests images seen in training. A held-out-image variant (pretrain on 5/6 of
    the images, probe on the rest, rotating over 6 folds instead of 6 seeds) would match the
    leaderboard better at the same cost. New classes cannot be simulated: 90% of the images have no
-   label, so we cannot remove a class from training. The degradation upload showed that the clean
-   score misses robustness the leaderboard rewards; from now on we read the shift mean next to it.
+   label, so we cannot remove a class from training. The degradation and masked-views uploads showed
+   that the clean score misses robustness the leaderboard rewards; we read the shift mean next to it,
+   and among models with the same clean score it is the better guide (section 5).
 5. **Galaxy10** is still the weakest domain and a third of the score (0.582 in-domain, 0.548 few-shot
    at 800 epochs). Neither the larger encoder nor larger local crops help it; the larger crops hurt its
-   few-shot part. The degradation is the first change that helps it (+2.7 in-domain, +3.4 few-shot).
+   few-shot part. The degradation is the first change that helps it (+2.7 in-domain, +3.4 few-shot);
+   the masked views take back part of the in-domain gain (-1.7, SE 0.9).
 6. **Group:** one shared encoder, one scorer and one `main.py`; agree on the final model and on who
    uploads, since only the latest upload counts. The best model must be uploaded again last.
-7. **Robustness (branch `robustness`):** shift score and degradation are done (4.5). Open: whether
-   other strengths or kinds of degradation help further, and merging the branch into `main`.
-8. **Step-matched batch control:** open. Batch 32 for 200 epochs makes as many optimiser steps as
+7. **Robustness:** shift score and degradation are done and merged into `main` (4.5). Open: whether
+   other strengths or kinds of degradation help further.
+8. **Masked views (branch `masking`):** done for ratio 0.3 (4.6). Open: the control with two unmasked
+   extra copies, other ratios, the patch-level Sinkhorn targets, and merging the branch into `main`.
+9. **Step-matched batch control:** open. Batch 32 for 200 epochs makes as many optimiser steps as
    batch 128 for 800.
 
 ## 7. Practical notes on Hydra
@@ -482,6 +565,9 @@ Correlation over the scored uploads (`proxy_validation.py report`; slopes from a
   their usual time per epoch on node `gpu2001` and repeatedly for array task 0; `--exclude=gpu2001`
   avoids the node. `main.py` cannot resume, so a slow run has to finish or restart from epoch 0.
 - A job pending with `Reason=Priority` waits for higher-priority jobs, even when a GPU is idle.
+- With `--degrade-probability 0.3 --mask-ratio 0.3`, an epoch takes about 26 s on an L40S and 50 s on
+  a Titan RTX. On `gpu1907` one of three runs was about twice as slow, twice (degradation and
+  masking); `--exclude=gpu1907` avoids it as well.
 - With `--degrade-probability`, an epoch takes about 21 s on an RTX A6000, 17 s on an L40 and 40 s
   on a Titan RTX (one seed on `gpu1907` ran at 71 s). When Slurm itself is down ("Unexpected message
   received" on every login node, 2026-11-20), `shift_score.py` and `challenge_score.py` also run on a
