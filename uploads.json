@@ -61,5 +61,14 @@
     "main_score": 0.7667,
     "leaderboard_score": 0.6397,
     "note": "degradation p=0.3, seed 0 by rule; predicted ~0.62 (clean-score fits) vs >= 0.64 if degraded images count on the leaderboard"
+  },
+  {
+    "date": "2026-11-21",
+    "name": "b128-e800-degrade0.3-mask0.3-s0",
+    "sha256": "5728484726aaeb9ea710a0d0bb112175cbfd47c317733aaafd91057555795528",
+    "challenge_score": 0.7669,
+    "main_score": 0.7653,
+    "leaderboard_score": null,
+    "note": "masked views 0.3 + degradation 0.3, seed 0 by rule; predicted 0.618-0.624 (clean-score lines) vs about 0.64-0.645 if robustness counts"
   }
 ]
