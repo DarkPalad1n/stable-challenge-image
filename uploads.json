@@ -70,5 +70,14 @@
     "main_score": 0.7653,
     "leaderboard_score": 0.647,
     "note": "masked views 0.3 + degradation 0.3, seed 0 by rule; predicted 0.618-0.624 (clean-score lines) vs about 0.64-0.645 if robustness counts"
+  },
+  {
+    "date": "2026-11-30",
+    "name": "b128-e800-degrade0.3-mask0.3-s0-flip",
+    "sha256": "c6f425532f358043ff1c32daed6a95eefae2dce68dd9be9f8a98e6a199d751eb",
+    "challenge_score": 0.7789,
+    "main_score": 0.7773,
+    "leaderboard_score": null,
+    "note": "same weights as the 2026-11-21 upload, exported with --flip-average; predicted 0.650-0.652, below 0.645 argues against"
   }
 ]
