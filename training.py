@@ -159,13 +159,20 @@ def probe_score(model_path, data_path):
     return float((evaluate.Ridge().fit(features, labels).loo_pred == labels).mean())
 
 
-def export_and_evaluate(model, onnx_path, data_path):
+def export_and_evaluate(model, onnx_path, data_path, flip_average=False):
     """Export the backbone in the submission format and return its probe score.
 
     The export works on a copy, because ``export_onnx`` moves its model to the CPU and
     into eval mode. It also draws a random test input, so the CPU random state is saved
     and restored: an evaluation must not change the rest of the training run.
+
+    Args:
+        flip_average: Export ``swav.FlipAverage`` around the backbone: the mean of the embeddings
+            of an image and of the image mirrored left-right.
     """
+    encoder = copy.deepcopy(model.backbone)
+    if flip_average:
+        encoder = swav.FlipAverage(encoder)
     with torch.random.fork_rng(devices=[]):
-        export_onnx(copy.deepcopy(model.backbone), str(onnx_path))
+        export_onnx(encoder, str(onnx_path))
     return probe_score(onnx_path, data_path)

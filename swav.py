@@ -149,6 +149,22 @@ def make_backbone(name):
     raise ValueError(f"unknown backbone {name!r}, expected one of {BACKBONES}")
 
 
+class FlipAverage(nn.Module):
+    """An encoder whose output is the mean of its outputs for an image and the image mirrored left-right.
+
+    Training flips half of all crops horizontally, so the encoder should give both the same embedding;
+    averaging the two evens out where it does not quite. ``main.py --flip-average`` exports the backbone
+    wrapped in this. The weights are unchanged; inference takes two passes.
+    """
+
+    def __init__(self, encoder):
+        super().__init__()
+        self.encoder = encoder
+
+    def forward(self, images):
+        return (self.encoder(images) + self.encoder(torch.flip(images, dims=[3]))) / 2
+
+
 class SwAVModel(nn.Module):
     """Backbone followed by a projection head and the prototypes."""
 

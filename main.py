@@ -55,6 +55,9 @@ def parse_arguments(argv=None):
     parser.add_argument("--keep-evaluated-models", action="store_true",
                         help="keep the model of every evaluated epoch as model-epochNNNN.onnx. With the "
                              "constant learning rate, epoch N of a long run is a run of N epochs")
+    parser.add_argument("--flip-average", action="store_true",
+                        help="export an encoder that averages the embeddings of each image and of the image "
+                             "mirrored left-right (swav.FlipAverage); training is unchanged")
 
     training = parser.add_argument_group("training")
     training.add_argument("--epochs", type=int, default=200)
@@ -194,7 +197,7 @@ def main(argv=None):
         )
         record = {"epoch": epoch, "loss": round(mean_loss, 4), "train_seconds": round(time.time() - epoch_start, 1)}
         if is_evaluation_epoch(epoch, args):
-            score = training.export_and_evaluate(model, args.output / "model.onnx", args.data)
+            score = training.export_and_evaluate(model, args.output / "model.onnx", args.data, args.flip_average)
             record["score"] = round(score, 4)
             if args.keep_evaluated_models:
                 shutil.copyfile(args.output / "model.onnx", evaluated_model_path(args.output, epoch))

@@ -58,6 +58,7 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 | Crops | 2 global (96 px, scale 0.14-1) + 4 local (48 px, scale 0.05-0.14; set with `--local-crop-area`) |
 | Augmentation | Colour jitter 0.4, 0.4, 0.2, 0.1 (p = 0.8), grayscale; no blur, no solarize. Option `--degrade-probability` (default 0, off): each crop is degraded with this chance by Gaussian noise (sigma 0.02-0.10), blur (radius 0.5-2 px) or a lower resolution (0.33-0.75 of the side), one of them at random; JPEG is left out so the shift score keeps one unseen shift; 0.3 and 0.6 tested, 0.3 is the best configuration (4.5) |
 | SwAV | Sinkhorn epsilon 0.05, 3 iterations (log space), temperature 0.1; prototypes frozen in epoch 1; targets from the global crops only. Option `--mask-ratio` (default 0, off): masked copies of the global crops as extra predictors (4.6) |
+| Export | The backbone, zero-padded to 1024 features. Option `--flip-average` (default off): the exported encoder averages the embeddings of each image and of the image mirrored left-right (4.7) |
 | Optimiser | AdamW, learning rate 5e-4, weight decay 0.05, constant. Optional: `--warmup-epochs` and `--lr-schedule cosine` (tested, worse) |
 | Defaults in `main.py` | Batch 128, 200 epochs, seed 0; data loading in the main process. To be raised to 800 epochs (section 6) |
 | Data | `data/train.parquet` only, labels never in the loss, no pretrained weights |
@@ -444,6 +445,41 @@ least favourable point of the curve; averaged over epochs 600-800 the masked run
   two unmasked extra copies would tell), other mask ratios, and the patch-level step: a Sinkhorn
   target for every hidden position of the 12x12 feature map.
 
+### 4.7 Readout: what the exported encoder outputs (2026-11-30)
+
+The exported ResNet9 max-pools its last feature map (256 x 12 x 12) to 2 x 2 and maps the 1024 values
+through its final linear layer, which SwAV trains. Our group's DINO and LeJEPA tracks gained by pooling
+their encoders' feature maps differently (concatenating average and max pooling, adding the standard
+deviation). Since only the export changes, we compared readouts on the same trained weights, the
+three `b128-e800-degrade0.3-mask0.3` seeds, scored with `shift_score.py` (CPU; the current readout
+reproduces the cluster scores exactly). Prediction, fixed before the run: a readout that helps raises
+the challenge score by at least 1 point for every seed; one that loses more than 1 point on the shift
+mean is no candidate.
+
+Difference to the current readout, paired by seed, in points (SE):
+
+| Readout | Features | Clean | Few-shot | Shift mean |
+|---|---:|---:|---:|---:|
+| Current, averaged over the image and its mirror image | 1024 | **+1.1 (0.3)** | +0.8 (0.1) | **+0.9 (0.1)** |
+| Last map: mean + max | 512 | -1.3 (0.2) | -2.7 (0.0) | -2.3 (0.2) |
+| Last map: mean + max + std | 768 | -1.1 (0.1) | -2.4 (0.1) | -2.1 (0.2) |
+| The same, averaged with the mirror image | 768 | -0.3 (0.2) | -1.5 (0.3) | -1.0 (0.4) |
+| Last two maps (24 x 24, 12 x 12): mean + std | 1024 | -2.5 (0.1) | -4.6 (0.3) | -3.9 (0.4) |
+| The same, averaged with the mirror image | 1024 | -1.3 (0.1) | -3.6 (0.4) | -2.7 (0.3) |
+
+- Averaging over the image and its mirror image helps for every seed (clean +0.6 to +1.5), under
+  every shift (+0.6 to +1.2) and in every domain, most for Galaxy10 in-domain (+2.7, SE 1.0). Means:
+  clean 0.779 instead of 0.768, shift mean 0.759 instead of 0.750. Training flips half of all crops,
+  so the encoder should give an image and its mirror image the same embedding; averaging evens out
+  where it does not quite, and no class in these domains depends on left and right. The prediction
+  holds on average but not for every seed (smallest +0.6).
+- Every pooling of the raw feature maps is worse, most on few-shot and under shifts. Unlike the
+  encoders of the other tracks, which output an average-pooled map, ours ends in a trained linear
+  layer; bypassing it loses information, as the export of the trunk alone did on 2026-11-19 (-2.1).
+  The higher-resolution 24 x 24 map makes the encoder more sensitive to degraded images.
+- Cost: the same weights and file size, two passes per image at inference. `main.py --flip-average`
+  exports this encoder; it changes neither training nor the default export (checked byte for byte).
+
 ## 5. Leaderboard uploads
 
 Only the latest upload counts. All uploads so far come from one participant ID. `uploads.json` holds
@@ -543,9 +579,11 @@ are a hint, not proof.
    uploads, since only the latest upload counts. The best model must be uploaded again last.
 7. **Robustness:** shift score and degradation are done and merged into `main` (4.5). Open: whether
    other strengths or kinds of degradation help further.
-8. **Masked views (branch `masking`):** done for ratio 0.3 (4.6). Open: the control with two unmasked
+8. **Readout:** `--flip-average` helps locally (4.7); its leaderboard test is the upload of
+   2026-11-30. If it holds, it belongs in the `main.py` defaults with the rest of the recipe.
+9. **Masked views (branch `masking`):** done for ratio 0.3 (4.6). Open: the control with two unmasked
    extra copies, other ratios, the patch-level Sinkhorn targets, and merging the branch into `main`.
-9. **Step-matched batch control:** open. Batch 32 for 200 epochs makes as many optimiser steps as
+10. **Step-matched batch control:** open. Batch 32 for 200 epochs makes as many optimiser steps as
    batch 128 for 800.
 
 ## 7. Practical notes on Hydra

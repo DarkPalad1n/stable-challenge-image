@@ -32,7 +32,7 @@ def test_defaults_are_the_configuration_we_hand_in():
         "color_jitter": [0.4, 0.4, 0.2, 0.1], "blur_probability": 0.0, "local_crop_area": [0.05, 0.14],
         "degrade_probability": 0.0,
         "backbone": "resnet9", "prototypes": 300, "epsilon": 0.05, "sinkhorn_iterations": 3, "temperature": 0.1,
-        "freeze_prototypes_epochs": 1, "queue_length": 0, "mask_ratio": 0.0,
+        "freeze_prototypes_epochs": 1, "queue_length": 0, "mask_ratio": 0.0, "flip_average": False,
     }
     assert {name: settings[name] for name in expected} == expected
 
@@ -164,6 +164,16 @@ def test_masked_views_change_training_and_repeat_with_the_same_seed(eval_data, t
     assert masked[0]["loss"] != default[0]["loss"]
     assert masked[0]["loss"] == masked_again[0]["loss"]
     assert masked[0]["score"] == masked_again[0]["score"]
+
+
+def test_flip_average_changes_the_export_but_not_the_training(eval_data, tmp_path):
+    plain = train(eval_data, tmp_path / "plain", "--epochs", "1")
+    flipped = train(eval_data, tmp_path / "flipped", "--epochs", "1", "--flip-average")
+    assert flipped[0]["loss"] == plain[0]["loss"]
+    assert (tmp_path / "flipped" / "checkpoint.pt").read_bytes() == (tmp_path / "plain" / "checkpoint.pt").read_bytes()
+    assert (tmp_path / "flipped" / "model.onnx").read_bytes() != (tmp_path / "plain" / "model.onnx").read_bytes()
+    config = json.loads((tmp_path / "flipped" / "config.json").read_text())
+    assert config["settings"]["flip_average"] is True
 
 
 @pytest.mark.parametrize("ratio", ["-0.1", "1"])

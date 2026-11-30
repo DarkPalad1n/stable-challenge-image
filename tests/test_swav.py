@@ -191,6 +191,29 @@ def test_default_backbone_is_the_resnet9():
     assert model.backbone(torch.randn(2, 3, 96, 96)).shape == (2, swav.EMBEDDING_DIM)
 
 
+def test_flip_average_is_the_mean_over_the_image_and_its_mirror_image():
+    encoder = swav.SwAVModel(NUM_PROTOTYPES).backbone.eval()
+    images = torch.randn(3, 3, 96, 96, generator=torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        averaged = swav.FlipAverage(encoder)(images)
+        expected = (encoder(images) + encoder(images.flip(3))) / 2
+        torch.testing.assert_close(averaged, expected)
+        torch.testing.assert_close(swav.FlipAverage(encoder)(images.flip(3)), averaged, rtol=1e-4, atol=1e-5)
+
+
+def test_flip_average_exports_the_same_embeddings(tmp_path):
+    ort = pytest.importorskip("onnxruntime")
+    encoder = swav.FlipAverage(swav.SwAVModel(NUM_PROTOTYPES).backbone).eval()
+    onnx_path = export_onnx(encoder, str(tmp_path / "model.onnx"))
+    images = torch.randn(2, 3, 96, 96, generator=torch.Generator().manual_seed(1))
+    session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+    exported = session.run(None, {session.get_inputs()[0].name: images.numpy()})[0]
+    with torch.no_grad():
+        torch.testing.assert_close(torch.from_numpy(exported)[:, :swav.EMBEDDING_DIM], encoder(images),
+                                   rtol=1e-4, atol=1e-4)
+    assert os.path.getsize(onnx_path) < SUBMISSION_SIZE_CAP_BYTES
+
+
 @pytest.mark.parametrize("backbone", swav.BACKBONES)
 def test_backbone_fits_the_submission_format(backbone, tmp_path):
     encoder = swav.SwAVModel(NUM_PROTOTYPES, backbone).backbone.eval()
