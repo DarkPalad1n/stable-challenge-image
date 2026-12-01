@@ -185,6 +185,143 @@ def test_prototypes_have_unit_length_after_normalisation():
     torch.testing.assert_close(model.prototypes.weight.norm(dim=1), torch.ones(NUM_PROTOTYPES))
 
 
+NUM_PATCH_PROTOTYPES = 16
+
+
+def masked_copies(crops, ratio=0.3):
+    """Masked copies of the global crops and their hidden positions."""
+    generator = torch.Generator().manual_seed(0)
+    masked, hidden = zip(*[swav.mask_patches(crop, ratio, generator, return_hidden=True)
+                           for crop in crops[:NUM_GLOBAL_CROPS]])
+    return list(masked), list(hidden)
+
+
+def test_mask_returns_exactly_the_patches_it_hides():
+    images = torch.randn(4, 3, 96, 96) + 5  # no pixel is zero before masking
+    masked, hidden = swav.mask_patches(images, 0.3, torch.Generator().manual_seed(0), return_hidden=True)
+    torch.testing.assert_close(masked, swav.mask_patches(images, 0.3, torch.Generator().manual_seed(0)))
+    patches = masked.view(4, 3, 12, swav.MASK_PATCH_SIZE, 12, swav.MASK_PATCH_SIZE)
+    zeroed = (patches == 0).all(dim=(1, 3, 5)).view(4, 144)  # row-major, like the patch scores
+    assert hidden.dtype == torch.bool and torch.equal(hidden, zeroed)
+
+
+def test_backbone_with_map_gives_the_backbone_output_and_the_last_map():
+    model = swav.SwAVModel(NUM_PROTOTYPES).eval()
+    images = torch.randn(2, 3, 96, 96)
+    with torch.no_grad():
+        embeddings, feature_map = model.backbone_with_map(images)
+        torch.testing.assert_close(embeddings, model.backbone(images))
+    assert feature_map.shape == (2, swav.RESNET9_MAP_CHANNELS, 12, 12)
+
+
+def test_patch_head_leaves_the_other_starting_weights_unchanged():
+    torch.manual_seed(0)
+    plain = swav.SwAVModel(NUM_PROTOTYPES).state_dict()
+    torch.manual_seed(0)
+    with_patches = swav.SwAVModel(NUM_PROTOTYPES, num_patch_prototypes=NUM_PATCH_PROTOTYPES).state_dict()
+    assert set(plain) < set(with_patches)
+    for name, value in plain.items():
+        torch.testing.assert_close(with_patches[name], value)
+
+
+def test_patch_scores_are_cosine_scores_per_position_and_leave_the_crop_scores_unchanged():
+    model = swav.SwAVModel(NUM_PROTOTYPES, num_patch_prototypes=NUM_PATCH_PROTOTYPES).eval()
+    crops = random_crops()
+    masked, _ = masked_copies(crops)
+    with torch.no_grad():
+        projections, scores, patch_scores = model(crops + masked, len(masked), NUM_GLOBAL_CROPS)
+        plain_projections, plain_scores = model(crops + masked, len(masked))
+    assert [tuple(patch.shape) for patch in patch_scores] == [(4, 144, NUM_PATCH_PROTOTYPES)] * 4
+    assert all(patch.abs().max() <= 1 + 1e-5 for patch in patch_scores)
+    for with_patches, without in zip(projections + scores, plain_projections + plain_scores):
+        torch.testing.assert_close(with_patches, without)
+
+
+def test_patch_scores_come_from_the_global_crops_then_their_masked_copies():
+    model = swav.SwAVModel(NUM_PROTOTYPES, num_patch_prototypes=NUM_PATCH_PROTOTYPES).eval()
+    crops = random_crops()
+    masked, _ = masked_copies(crops)
+    with torch.no_grad():
+        _, _, patch_scores = model(crops + masked, len(masked), NUM_GLOBAL_CROPS)
+        for scores, images in zip(patch_scores, crops[:NUM_GLOBAL_CROPS] + masked):
+            torch.testing.assert_close(scores, model.patch_scores(model.backbone_with_map(images)[1]))
+
+
+def test_masked_crops_keep_their_own_pass_with_patch_outputs():
+    # Same pass order as without patch outputs: local crops, masked copies, then the clean global crops.
+    model = swav.SwAVModel(NUM_PROTOTYPES, num_patch_prototypes=NUM_PATCH_PROTOTYPES)
+    passes = []
+    model.backbone.conv.register_forward_hook(lambda module, inputs, output: passes.append(inputs[0]))
+    first_layers = model.backbone.conv[0]
+    first_layers.register_forward_hook(lambda module, inputs, output: passes.append(inputs[0]))
+    crops = random_crops()
+    masked, _ = masked_copies(crops)
+    model(crops + masked, len(masked), NUM_GLOBAL_CROPS)
+    assert [batch.shape[-1] for batch in passes] == [48, 48, 96, 96]  # 48: both hooks; 96: first layer only
+    torch.testing.assert_close(passes[2], torch.cat(masked))
+    torch.testing.assert_close(passes[3], torch.cat(crops[:NUM_GLOBAL_CROPS]))
+
+
+def test_patch_prototypes_have_unit_length_after_normalisation():
+    model = swav.SwAVModel(NUM_PROTOTYPES, num_patch_prototypes=NUM_PATCH_PROTOTYPES)
+    with torch.no_grad():
+        model.patch_prototypes.weight.mul_(3.0)
+    model.normalize_prototypes()
+    torch.testing.assert_close(model.patch_prototypes.weight.norm(dim=1), torch.ones(NUM_PATCH_PROTOTYPES))
+
+
+def test_patch_prototypes_need_the_resnet9():
+    with pytest.raises(ValueError, match="resnet9"):
+        swav.SwAVModel(NUM_PROTOTYPES, "resnet18-narrow", num_patch_prototypes=NUM_PATCH_PROTOTYPES)
+
+
+def random_patch_scores(seed, batch_size=4, positions=144):
+    generator = torch.Generator().manual_seed(seed)
+    return torch.rand(batch_size, positions, NUM_PATCH_PROTOTYPES, generator=generator) * 2 - 1
+
+
+def test_patch_loss_is_the_cross_entropy_at_the_hidden_positions():
+    patch_scores = [random_patch_scores(seed) for seed in range(4)]
+    _, hidden = masked_copies(random_crops())
+    expected = []
+    for clean, masked, hidden_positions in zip(patch_scores[:2], patch_scores[2:], hidden):
+        targets = swav.sinkhorn(clean.reshape(-1, NUM_PATCH_PROTOTYPES), EPSILON, NUM_ITERATIONS)
+        log_predictions = F.log_softmax(masked.reshape(-1, NUM_PATCH_PROTOTYPES) / TEMPERATURE, dim=1)
+        per_position = -(targets * log_predictions).sum(dim=1)
+        expected.append(per_position[hidden_positions.reshape(-1)].mean())
+    loss = swav.patch_swav_loss(patch_scores, hidden, EPSILON, NUM_ITERATIONS, TEMPERATURE)
+    torch.testing.assert_close(loss, torch.stack(expected).mean())
+
+
+def test_patch_loss_ignores_the_masked_copies_at_visible_positions():
+    patch_scores = [random_patch_scores(seed) for seed in range(4)]
+    _, hidden = masked_copies(random_crops())
+    loss = swav.patch_swav_loss(patch_scores, hidden, EPSILON, NUM_ITERATIONS, TEMPERATURE)
+    changed = [scores.clone() for scores in patch_scores]
+    for masked, hidden_positions in zip(changed[2:], hidden):
+        masked[~hidden_positions] = random_patch_scores(9)[~hidden_positions]
+    torch.testing.assert_close(swav.patch_swav_loss(changed, hidden, EPSILON, NUM_ITERATIONS, TEMPERATURE), loss)
+    changed[2][hidden[0]] = random_patch_scores(9)[hidden[0]]
+    assert swav.patch_swav_loss(changed, hidden, EPSILON, NUM_ITERATIONS, TEMPERATURE) != loss
+
+
+def test_patch_loss_trains_the_trunk_the_patch_head_and_the_patch_prototypes():
+    model = swav.SwAVModel(NUM_PROTOTYPES, num_patch_prototypes=NUM_PATCH_PROTOTYPES)
+    crops = random_crops()
+    masked, hidden = masked_copies(crops)
+    _, _, patch_scores = model(crops + masked, len(masked), NUM_GLOBAL_CROPS)
+    loss = swav.patch_swav_loss(patch_scores, hidden, EPSILON, NUM_ITERATIONS, TEMPERATURE)
+    loss.backward()
+    assert torch.isfinite(loss)
+    trained = ["backbone.conv", "patch_projector", "patch_prototypes"]
+    untouched = ["backbone.fc", "projector.", "prototypes."]
+    for name, parameter in model.named_parameters():
+        if any(name.startswith(prefix) for prefix in trained):
+            assert parameter.grad is not None and parameter.grad.abs().sum() > 0, name
+        elif any(name.startswith(prefix) for prefix in untouched):
+            assert parameter.grad is None, name
+
+
 def test_default_backbone_is_the_resnet9():
     model = swav.SwAVModel(NUM_PROTOTYPES)
     assert type(model.backbone).__name__ == "Resnet9"

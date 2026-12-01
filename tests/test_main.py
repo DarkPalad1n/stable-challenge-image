@@ -33,6 +33,7 @@ def test_defaults_are_the_configuration_we_hand_in():
         "degrade_probability": 0.0,
         "backbone": "resnet9", "prototypes": 300, "epsilon": 0.05, "sinkhorn_iterations": 3, "temperature": 0.1,
         "freeze_prototypes_epochs": 1, "queue_length": 0, "mask_ratio": 0.0, "flip_average": False,
+        "patch_prototypes": 0, "patch_weight": 1.0,
     }
     assert {name: settings[name] for name in expected} == expected
 
@@ -174,6 +175,24 @@ def test_flip_average_changes_the_export_but_not_the_training(eval_data, tmp_pat
     assert (tmp_path / "flipped" / "model.onnx").read_bytes() != (tmp_path / "plain" / "model.onnx").read_bytes()
     config = json.loads((tmp_path / "flipped" / "config.json").read_text())
     assert config["settings"]["flip_average"] is True
+
+
+def test_patch_loss_changes_training_repeats_and_keeps_the_export_format(eval_data, tmp_path):
+    masked = train(eval_data, tmp_path / "masked", "--epochs", "1", "--mask-ratio", "0.5")
+    patches = train(eval_data, tmp_path / "patches", "--epochs", "1", "--mask-ratio", "0.5", "--patch-prototypes", "8")
+    again = train(eval_data, tmp_path / "again", "--epochs", "1", "--mask-ratio", "0.5", "--patch-prototypes", "8")
+    assert patches[0]["loss"] != masked[0]["loss"]
+    assert patches[0]["loss"] == again[0]["loss"] and patches[0]["score"] == again[0]["score"]
+    # Only the backbone is exported, so the patch head adds nothing to the submission file.
+    sizes = [(tmp_path / name / "model.onnx").stat().st_size for name in ("masked", "patches")]
+    assert abs(sizes[0] - sizes[1]) < 1024
+
+
+@pytest.mark.parametrize("extra", [[], ["--mask-ratio", "0.5", "--backbone", "resnet18-narrow"]])
+def test_patch_prototypes_are_checked_before_anything_is_written(eval_data, tmp_path, extra):
+    with pytest.raises(ValueError, match="--patch-prototypes"):
+        train(eval_data, tmp_path / "run", "--patch-prototypes", "8", *extra)
+    assert not (tmp_path / "run").exists()
 
 
 @pytest.mark.parametrize("ratio", ["-0.1", "1"])

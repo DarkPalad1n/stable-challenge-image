@@ -32,6 +32,30 @@ def test_prototypes_move_only_when_not_frozen(eval_data, freeze_prototypes):
         assert largest_change > 1e-3
 
 
+@pytest.mark.parametrize("freeze_prototypes", [True, False])
+def test_patch_prototypes_move_only_when_not_frozen(eval_data, freeze_prototypes):
+    torch.manual_seed(0)
+    model = swav.SwAVModel(num_prototypes=10, num_patch_prototypes=8)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2, weight_decay=0.05)
+    loader = swav_data.make_train_loader(str(eval_data), batch_size=8, seed=0)
+    before = model.patch_prototypes.weight.detach().clone()
+
+    def loss_function(crop_scores, queue_scores):
+        return swav.swav_loss(crop_scores, swav_data.NUM_GLOBAL_CROPS, 0.05, 3, 0.1, queue_scores)
+
+    def patch_loss_function(patch_scores, hidden):
+        return swav.patch_swav_loss(patch_scores, hidden, 0.05, 3, 0.1)
+
+    training.train_one_epoch(model, loader, optimizer, loss_function, torch.device("cpu"), freeze_prototypes,
+                             mask_ratio=0.5, mask_generator=torch.Generator().manual_seed(0),
+                             patch_loss_function=patch_loss_function)
+    largest_change = (model.patch_prototypes.weight - before).abs().max().item()
+    if freeze_prototypes:
+        assert largest_change < 1e-6
+    else:
+        assert largest_change > 1e-3
+
+
 def test_queue_holds_only_earlier_batches_newest_first(eval_data):
     # With frozen prototypes, a stored projection scores exactly as it did in its own step.
     torch.manual_seed(0)

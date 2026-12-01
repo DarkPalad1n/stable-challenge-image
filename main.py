@@ -105,6 +105,12 @@ def parse_arguments(argv=None):
                                help="if above 0, every global crop also gets a copy in which this share of its "
                                     f"{swav.MASK_PATCH_SIZE}x{swav.MASK_PATCH_SIZE}-pixel patches is hidden; the "
                                     "copies predict the global crops' targets like the local crops do. 0 = off")
+    swav_settings.add_argument("--patch-prototypes", type=int, default=0,
+                               help="if above 0 (needs --mask-ratio and resnet9), also train a patch head with this "
+                                    "many patch prototypes: each hidden patch of a masked copy predicts the Sinkhorn "
+                                    "assignment of the same position in the clean crop (swav.patch_swav_loss). 0 = off")
+    swav_settings.add_argument("--patch-weight", type=float, default=1.0,
+                               help="weight of the patch loss added to the SwAV loss")
     return parser.parse_args(argv)
 
 
@@ -142,6 +148,18 @@ def make_loss_function(args):
     )
 
 
+def make_patch_loss_function(args):
+    """The patch loss with this run's Sinkhorn and temperature settings, or None without patch prototypes."""
+    if args.patch_prototypes == 0:
+        return None
+    return functools.partial(
+        swav.patch_swav_loss,
+        epsilon=args.epsilon,
+        num_iterations=args.sinkhorn_iterations,
+        temperature=args.temperature,
+    )
+
+
 def is_evaluation_epoch(epoch, args):
     """The last epoch is always evaluated, others every ``--eval-every`` epochs if set."""
     return epoch == args.epochs or (args.eval_every > 0 and epoch % args.eval_every == 0)
@@ -162,6 +180,10 @@ def main(argv=None):
         raise ValueError(f"--degrade-probability {args.degrade_probability} must lie in [0, 1]")
     if not 0 <= args.mask_ratio < 1:
         raise ValueError(f"--mask-ratio {args.mask_ratio} must lie in [0, 1)")
+    if args.patch_prototypes < 0:
+        raise ValueError(f"--patch-prototypes {args.patch_prototypes} must be at least 0")
+    if args.patch_prototypes > 0 and (args.mask_ratio == 0 or args.backbone != "resnet9"):
+        raise ValueError("--patch-prototypes needs --mask-ratio above 0 and the resnet9 backbone")
     args.output.mkdir(parents=True, exist_ok=False)
     device = training.resolve_device(args.device)
     training.seed_everything(args.seed)
@@ -174,7 +196,7 @@ def main(argv=None):
                                          args.degrade_probability)
     if len(loader) == 0:
         raise ValueError(f"--batch-size {args.batch_size} is larger than the training set")
-    model = swav.SwAVModel(args.prototypes, args.backbone).to(device)
+    model = swav.SwAVModel(args.prototypes, args.backbone, args.patch_prototypes).to(device)
     queue = make_queue(args, device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
     if not 0 <= args.warmup_epochs < args.epochs:
@@ -182,6 +204,7 @@ def main(argv=None):
     scheduler = training.make_scheduler(optimizer, args.lr_schedule, args.warmup_epochs * len(loader),
                                         args.epochs * len(loader))
     loss_function = make_loss_function(args)
+    patch_loss_function = make_patch_loss_function(args)
 
     print(f"training on {device}: {args.epochs} epochs of {len(loader)} steps", flush=True)
     history = []
@@ -194,6 +217,8 @@ def main(argv=None):
             scheduler=scheduler,
             mask_ratio=args.mask_ratio,
             mask_generator=mask_generator,
+            patch_loss_function=patch_loss_function,
+            patch_weight=args.patch_weight,
         )
         record = {"epoch": epoch, "loss": round(mean_loss, 4), "train_seconds": round(time.time() - epoch_start, 1)}
         if is_evaluation_epoch(epoch, args):

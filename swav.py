@@ -17,8 +17,15 @@ comes from, so the encoder has to infer the hidden parts from the rest of the im
 extends SwAV in the spirit of Masked Siamese Networks (Assran et al., 2022), but keeps
 SwAV's Sinkhorn targets and needs no teacher network.
 
-Only ``SwAVModel.backbone`` is exported for the challenge. The projector, the prototypes
-and the queue exist for the training objective alone.
+Optionally on top (``main.py --patch-prototypes``), the masked copies also predict targets per
+position of the ResNet9's last feature map (12 x 12 for a 96-pixel crop): a patch head projects
+every position, Sinkhorn assigns the clean crop's positions to patch prototypes, and each hidden
+position of the masked copy must predict the assignment of the same position in the clean crop
+(``patch_swav_loss``). The copy has the clean crop's geometry, so positions match one to one.
+This is SwAV's swapped prediction applied to patches, in the spirit of iBOT (Zhou et al., 2022).
+
+Only ``SwAVModel.backbone`` is exported for the challenge. The projector, the prototypes,
+the patch head and the queue exist for the training objective alone.
 """
 
 import math
@@ -40,9 +47,11 @@ BATCHNORM_MOMENTUM = 0.9
 # Side length in pixels of the square patches that mask_patches hides. The ResNet9's last feature map
 # has one position per 8x8 pixels (12x12 for a 96-pixel image), so a hidden patch matches one position.
 MASK_PATCH_SIZE = 8
+RESNET9_MAP_CHANNELS = 256  # channels of the ResNet9's last feature map, before its 2x2 max pooling
+PATCH_HIDDEN_DIM = 512  # hidden width of the patch head (1x1 convolutions)
 
 
-def mask_patches(images, ratio, generator):
+def mask_patches(images, ratio, generator, return_hidden=False):
     """Copy of ``images`` in which a random share of square patches is set to zero.
 
     The images are normalised with the ImageNet mean and standard deviation, so zero is the mean
@@ -54,9 +63,12 @@ def mask_patches(images, ratio, generator):
         ratio: Share of the patches to hide, in [0, 1).
         generator: CPU ``torch.Generator`` the patches are drawn from. A generator of its own keeps
             the augmentations, which draw from torch's global generator, unchanged.
+        return_hidden: Also return which patches are hidden.
 
     Returns:
-        Tensor of the same shape, device and type; ``images`` itself is left unchanged.
+        Tensor of the same shape, device and type; ``images`` itself is left unchanged. With
+        ``return_hidden`` also a boolean tensor [batch_size, rows * columns] on the images' device,
+        true for the hidden patches, in row-major order (the order of ``SwAVModel``'s patch scores).
     """
     batch_size, _, height, width = images.shape
     rows, columns = height // MASK_PATCH_SIZE, width // MASK_PATCH_SIZE
@@ -64,10 +76,13 @@ def mask_patches(images, ratio, generator):
         raise ValueError(f"image size {height}x{width} is not a multiple of {MASK_PATCH_SIZE}")
     num_hidden = round(ratio * rows * columns)
     order = torch.rand(batch_size, rows * columns, generator=generator).argsort(dim=1)
-    keep = torch.ones(batch_size, rows * columns).scatter_(1, order[:, :num_hidden], 0.0)
-    keep = keep.view(batch_size, 1, rows, columns).repeat_interleave(MASK_PATCH_SIZE, dim=2)
+    keep_patches = torch.ones(batch_size, rows * columns).scatter_(1, order[:, :num_hidden], 0.0)
+    keep = keep_patches.view(batch_size, 1, rows, columns).repeat_interleave(MASK_PATCH_SIZE, dim=2)
     keep = keep.repeat_interleave(MASK_PATCH_SIZE, dim=3)
-    return images * keep.to(device=images.device, dtype=images.dtype)
+    masked = images * keep.to(device=images.device, dtype=images.dtype)
+    if return_hidden:
+        return masked, (keep_patches == 0).to(images.device)
+    return masked
 
 
 class BasicBlock(nn.Module):
@@ -168,13 +183,16 @@ class FlipAverage(nn.Module):
 class SwAVModel(nn.Module):
     """Backbone followed by a projection head and the prototypes."""
 
-    def __init__(self, num_prototypes, backbone="resnet9"):
+    def __init__(self, num_prototypes, backbone="resnet9", num_patch_prototypes=0):
         """Build the model.
 
         Args:
             num_prototypes: Number of prototype vectors (the "clusters" crops are assigned to).
             backbone: Name of the backbone, see ``make_backbone``. It is built first, so with the
                 same seed it starts from the same weights as ``make_random_init.py`` exports.
+            num_patch_prototypes: If above 0, also build a patch head and this many patch
+                prototypes (see ``patch_scores``); ResNet9 only. They are built last, so the
+                other modules start from the same weights as without them.
         """
         super().__init__()
         self.backbone, backbone_dim = make_backbone(backbone)
@@ -185,14 +203,51 @@ class SwAVModel(nn.Module):
             nn.Linear(PROJECTOR_HIDDEN_DIM, PROJECTION_DIM),
         )
         self.prototypes = nn.Linear(PROJECTION_DIM, num_prototypes, bias=False)
+        self.patch_projector = None
+        self.patch_prototypes = None
+        if num_patch_prototypes > 0:
+            if backbone != "resnet9":
+                raise ValueError(f"patch prototypes need the resnet9 backbone, not {backbone!r}")
+            self.patch_projector = nn.Sequential(
+                nn.Conv2d(RESNET9_MAP_CHANNELS, PATCH_HIDDEN_DIM, 1),
+                nn.BatchNorm2d(PATCH_HIDDEN_DIM),
+                nn.ReLU(),
+                nn.Conv2d(PATCH_HIDDEN_DIM, PROJECTION_DIM, 1),
+            )
+            self.patch_prototypes = nn.Linear(PROJECTION_DIM, num_patch_prototypes, bias=False)
         self.normalize_prototypes()
 
     @torch.no_grad()
     def normalize_prototypes(self):
-        """Rescale every prototype to unit length. Call this before each training step."""
+        """Rescale every prototype (and patch prototype) to unit length. Call this before each training step."""
         self.prototypes.weight.copy_(F.normalize(self.prototypes.weight, dim=1))
+        if self.patch_prototypes is not None:
+            self.patch_prototypes.weight.copy_(F.normalize(self.patch_prototypes.weight, dim=1))
 
-    def embed_crops(self, crops, num_masked=0):
+    def backbone_with_map(self, images):
+        """The ResNet9's output and its last feature map [batch, 256, height / 8, width / 8].
+
+        Runs the same layers as ``self.backbone(images)``, so the output is the same; it only
+        keeps the map before the final 2x2 max pooling.
+        """
+        layers = self.backbone.conv
+        feature_map = layers[:-1](images)
+        return self.backbone.fc(layers[-1](feature_map).flatten(1)), feature_map
+
+    def patch_scores(self, feature_maps):
+        """Project every position of the feature maps onto the unit sphere and score it against the patch prototypes.
+
+        Args:
+            feature_maps: Tensor [batch, 256, rows, columns] from ``backbone_with_map``.
+
+        Returns:
+            Tensor [batch, rows * columns, num_patch_prototypes] of cosine similarities, positions in
+            row-major order.
+        """
+        projections = self.patch_projector(feature_maps).flatten(2).transpose(1, 2)
+        return self.patch_prototypes(F.normalize(projections, dim=2))
+
+    def embed_crops(self, crops, num_masked=0, map_indices=()):
         """Embed all crops with the backbone, one backbone pass per crop resolution.
 
         The smallest resolution goes first. The backbones' BatchNorm layers use
@@ -205,22 +260,34 @@ class SwAVModel(nn.Module):
         Args:
             crops: List of crop batches, each of shape [batch_size, 3, size, size].
             num_masked: How many trailing entries of ``crops`` are masked (``mask_patches``).
+            map_indices: Indices of the crops whose last feature map is wanted (ResNet9 only).
+                Passes that hold one of them run ``backbone_with_map``, which gives the same
+                embeddings, so the passes and their order stay the same.
 
         Returns:
-            Tensor of shape [num_crops * batch_size, backbone output size], in the order of ``crops``.
+            Tensor of shape [num_crops * batch_size, backbone output size], in the order of ``crops``,
+            and a dict from each index of ``map_indices`` to that crop's feature map.
         """
         def pass_key(index):  # sorts by resolution, and masked crops before unmasked ones
             return crops[index].shape[-1], index < len(crops) - num_masked
 
         embeddings_per_crop = [None] * len(crops)
+        feature_maps = {}
         for key in sorted({pass_key(index) for index in range(len(crops))}):
             crop_indices = [index for index in range(len(crops)) if pass_key(index) == key]
-            embeddings = self.backbone(torch.cat([crops[index] for index in crop_indices]))
+            images = torch.cat([crops[index] for index in crop_indices])
+            if any(index in map_indices for index in crop_indices):
+                embeddings, maps = self.backbone_with_map(images)
+                for index, crop_map in zip(crop_indices, maps.chunk(len(crop_indices))):
+                    if index in map_indices:
+                        feature_maps[index] = crop_map
+            else:
+                embeddings = self.backbone(images)
             for index, crop_embeddings in zip(crop_indices, embeddings.chunk(len(crop_indices))):
                 embeddings_per_crop[index] = crop_embeddings
-        return torch.cat(embeddings_per_crop)
+        return torch.cat(embeddings_per_crop), feature_maps
 
-    def forward(self, crops, num_masked=0):
+    def forward(self, crops, num_masked=0, num_global=0):
         """Project every crop onto the unit sphere and score it against every prototype.
 
         All crops go through the projector together, so its BatchNorm sees global and
@@ -230,17 +297,30 @@ class SwAVModel(nn.Module):
             crops: List of crop batches as yielded by ``swav_data.make_train_loader``,
                 optionally followed by ``num_masked`` masked copies of global crops.
             num_masked: See ``embed_crops``.
+            num_global: If above 0 (needs the patch head), also return patch scores for the first
+                ``num_global`` crops and for the masked crops; the i-th masked crop must be the
+                masked copy of the i-th crop.
 
         Returns:
             Two lists with one entry per crop, in the order of ``crops``:
             projections, each of shape [batch_size, PROJECTION_DIM] and of unit length;
             scores, each of shape [batch_size, num_prototypes]. Scores are cosine
-            similarities, so they lie in [-1, 1].
+            similarities, so they lie in [-1, 1]. With ``num_global`` a third entry: the patch
+            scores (``patch_scores``) of the first ``num_global`` crops followed by those of the
+            masked crops.
         """
         batch_size = crops[0].shape[0]
-        projections = F.normalize(self.projector(self.embed_crops(crops, num_masked)), dim=1)
+        map_indices = ()
+        if num_global > 0:
+            map_indices = tuple(range(num_global)) + tuple(range(len(crops) - num_masked, len(crops)))
+        embeddings, feature_maps = self.embed_crops(crops, num_masked, map_indices)
+        projections = F.normalize(self.projector(embeddings), dim=1)
         crop_scores = self.prototypes(projections)
-        return list(projections.split(batch_size)), list(crop_scores.split(batch_size))
+        outputs = list(projections.split(batch_size)), list(crop_scores.split(batch_size))
+        if num_global == 0:
+            return outputs
+        patch_scores = self.patch_scores(torch.cat([feature_maps[index] for index in map_indices]))
+        return *outputs, list(patch_scores.split(batch_size))
 
 
 class FeatureQueue:
@@ -359,4 +439,35 @@ def swav_loss(crop_scores, num_global_crops, epsilon, num_iterations, temperatur
                 continue
             log_predictions = F.log_softmax(scores / temperature, dim=1)
             cross_entropies.append(-(targets * log_predictions).sum(dim=1).mean())
+    return torch.stack(cross_entropies).mean()
+
+
+def patch_swav_loss(patch_scores, hidden, epsilon, num_iterations, temperature):
+    """Swapped prediction per patch: hidden positions of a masked copy predict the clean crop's assignments.
+
+    For every clean global crop, Sinkhorn assigns all its positions in the batch (batch_size x 144
+    for a 96-pixel crop) to the patch prototypes, spreading them evenly. Each position that is
+    hidden in the masked copy must predict the assignment of the same position in the clean crop.
+    The loss is the mean cross-entropy over the hidden positions, averaged over the global crops.
+
+    Args:
+        patch_scores: Third output of ``SwAVModel.forward``: patch scores of the clean global crops,
+            then those of their masked copies in the same order, each [batch_size, positions, K].
+        hidden: One boolean tensor [batch_size, positions] per masked copy, from
+            ``mask_patches(..., return_hidden=True)``.
+        epsilon: Sinkhorn entropy regularisation.
+        num_iterations: Sinkhorn normalisation rounds.
+        temperature: Softmax temperature of the predictions.
+
+    Returns:
+        Scalar tensor.
+    """
+    num_global = len(hidden)
+    cross_entropies = []
+    for clean, masked, hidden_positions in zip(patch_scores[:num_global], patch_scores[num_global:], hidden):
+        num_prototypes = clean.shape[-1]
+        targets = sinkhorn(clean.reshape(-1, num_prototypes), epsilon, num_iterations)
+        log_predictions = F.log_softmax(masked.reshape(-1, num_prototypes) / temperature, dim=1)
+        per_position = -(targets * log_predictions).sum(dim=1)
+        cross_entropies.append(per_position[hidden_positions.reshape(-1)].mean())
     return torch.stack(cross_entropies).mean()

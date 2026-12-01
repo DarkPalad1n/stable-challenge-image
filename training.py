@@ -73,7 +73,7 @@ def make_scheduler(optimizer, schedule, warmup_steps, total_steps):
 
 
 def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prototypes, queue=None, scheduler=None,
-                    mask_ratio=0.0, mask_generator=None):
+                    mask_ratio=0.0, mask_generator=None, patch_loss_function=None, patch_weight=1.0):
     """Run one pass over the training data and return the mean loss.
 
     Args:
@@ -96,6 +96,11 @@ def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prot
             crops, so like them they only predict the targets of the global crops.
         mask_generator: CPU ``torch.Generator`` for the hidden patches; required if
             ``mask_ratio`` is above 0.
+        patch_loss_function: Optional; maps the patch scores and the hidden positions to the
+            patch loss (``swav.patch_swav_loss`` with the run's settings). Needs ``mask_ratio``
+            above 0 and a model with patch prototypes. Its value, times ``patch_weight``, is
+            added to the SwAV loss. The patch prototypes are frozen like the prototypes.
+        patch_weight: Weight of the patch loss.
     """
     model.train()
     total_loss = 0.0
@@ -103,21 +108,34 @@ def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prot
         model.normalize_prototypes()
         crops = [crop.to(device) for crop in crops]
         num_masked = 0
+        hidden = []
         if mask_ratio > 0:
             global_crops = crops[:swav_data.NUM_GLOBAL_CROPS]
-            masked = [swav.mask_patches(crop, mask_ratio, mask_generator) for crop in global_crops]
+            if patch_loss_function is None:
+                masked = [swav.mask_patches(crop, mask_ratio, mask_generator) for crop in global_crops]
+            else:
+                masked, hidden = zip(*[swav.mask_patches(crop, mask_ratio, mask_generator, return_hidden=True)
+                                       for crop in global_crops])
+                masked = list(masked)
             crops, num_masked = crops + masked, len(masked)
-        crop_projections, crop_scores = model(crops, num_masked)
+        if patch_loss_function is None:
+            crop_projections, crop_scores = model(crops, num_masked)
+        else:
+            crop_projections, crop_scores, patch_scores = model(crops, num_masked, swav_data.NUM_GLOBAL_CROPS)
         queue_scores = None
         if queue is not None:
             if queue.is_full:
                 queue_scores = queue.scores(model.prototypes)
             queue.push(crop_projections)
         loss = loss_function(crop_scores, queue_scores=queue_scores)
+        if patch_loss_function is not None:
+            loss = loss + patch_weight * patch_loss_function(patch_scores, list(hidden))
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         if freeze_prototypes:
             model.prototypes.weight.grad = None
+            if model.patch_prototypes is not None:
+                model.patch_prototypes.weight.grad = None
         optimizer.step()
         if scheduler is not None:
             scheduler.step()
