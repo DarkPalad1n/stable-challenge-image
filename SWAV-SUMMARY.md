@@ -1,4 +1,4 @@
-# SwAV track: summary of all experiments (as of 2026-11-21)
+# SwAV track: summary of all experiments (as of 2026-12-01)
 
 Pascal's SwAV track for the image challenge. This file collects everything done so far in one
 place: setup, how we measure, every ablation, and the leaderboard uploads. `PROGRESS.md` holds the
@@ -10,7 +10,12 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
   crops and masked views (`--degrade-probability 0.3 --mask-ratio 0.3`).** Local challenge score
   0.768 over seeds 0-2. Against degradation alone it is about equal on clean images (+0.3, SE 0.1;
   `main.py` score -0.2) and more robust: +1.9 points (SE 0.4) on the shift mean and +3.1 under JPEG
-  compression (4.6). Its upload scored **0.647**, our best leaderboard score.
+  compression (4.6). Its upload scored 0.647. Exported with the mirror-image average
+  (`--flip-average`, 4.7), the same weights scored **0.6743**, our best leaderboard score.
+- **Readout:** averaging the embeddings of each image and of its mirror image raises the local
+  challenge score by 1.1 points (SE 0.3) and the shift mean by 0.9 (SE 0.1), with the same weights.
+  On the leaderboard it added 2.7 points, more than the 0.3-0.5 we predicted (4.7). Pooling the raw
+  feature maps instead of using the trained final layer is worse by 1-2.5 points.
 - **Degradation:** degrading 30% of the training crops (`--degrade-probability 0.3`) gives 0.764
   +/- 0.002 over 5 seeds, +1.3 points (SE 0.5) over the same seeds without it, ahead for every seed;
   `main.py` score also +1.3 (SE 0.4). Under degraded test images it gains +9.3 points (SE 0.3), and
@@ -37,11 +42,13 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 - **Sinkhorn epsilon:** sharper targets learn faster. At 200 epochs epsilon 0.01-0.03 beats the
   paper's 0.05 by about 3 points (about 7 SE); at 800 epochs the difference is gone (+0.3). Epsilon
   0.1 collapses (0.270, below the untrained encoder), as the SwAV paper warns.
-- **Proxy check:** seven scored uploads. Pearson with the leaderboard 0.917 for the challenge score and
-  0.950 for the `main.py` score (Spearman 0.93 and 0.81); before the degradation upload both were
-  above 0.95. Over the five uploads trained for 800 epochs or more, the shift mean correlates with the
-  leaderboard much better than the clean score (Pearson 0.96 against 0.71; 5 points only). The
-  leaderboard compresses differences: one local point is worth about 0.4-0.5 leaderboard points.
+- **Proxy check:** eight scored uploads. Pearson with the leaderboard 0.879 for the challenge score and
+  0.911 for the `main.py` score (Spearman 0.95 and 0.87); before the degradation upload both were
+  above 0.95. Over the five trained models of 800 epochs or more, the shift mean correlates with the
+  leaderboard much better than the clean score (Pearson 0.96 against 0.71); with the flip-averaged
+  export as a sixth point both are about equal (0.90 and 0.91). Both proxies underestimated the
+  last three uploads. The leaderboard compresses differences: one local point is worth about half a
+  leaderboard point.
 - **What hurts:** stronger colour jitter (-2.3), blur (-1.4), learning rate 1e-3 instead of 5e-4
   (-2.2), a feature queue (-3.6, laptop phase), cosine decay instead of a constant rate (-1.4); larger
   local crops for Galaxy10 few-shot (-3.9).
@@ -479,6 +486,13 @@ Difference to the current readout, paired by seed, in points (SE):
   The higher-resolution 24 x 24 map makes the encoder more sensitive to degraded images.
 - Cost: the same weights and file size, two passes per image at inference. `main.py --flip-average`
   exports this encoder; it changes neither training nor the default export (checked byte for byte).
+- Leaderboard: we uploaded the seed-0 model with this export (2026-11-30). Prediction, fixed before
+  the refresh: 0.650-0.652 (0.647 plus the +1.1 local gain at the lines' slope of about 0.5); below
+  0.645 would argue against the readout. It scored **0.6743**, 2.7 points above the same weights with
+  the current export. Since the weights are identical, the gain comes from the readout alone, not from
+  seed noise. The prediction held in direction but underestimated the size. Locally only Galaxy10
+  in-domain gained as much (+2.7); why the leaderboard gains more than our clean and shift scores
+  is open (one upload).
 
 ## 5. Leaderboard uploads
 
@@ -495,7 +509,8 @@ one record per upload (file hash, both local scores, the leaderboard score once 
 | 2026-11-16 | `b128-e1600`, seed 0 | 0.766 | 0.768 | 0.6233 |
 | 2026-11-19 | `b128-e800-r18`, seed 0 (narrow ResNet18) | 0.755 | 0.765 | 0.6173 |
 | 2026-11-20 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.767 | 0.6397 |
-| 2026-11-21 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.765 | **0.6470** |
+| 2026-11-21 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.765 | 0.6470 |
+| 2026-11-30 | the same weights, exported with `--flip-average` | 0.779 | 0.777 | **0.6743** |
 
 All files passed `test_submission.py` (13.3 MiB; the ResNet18 16.7 MiB). The 2026-11-12 seed was the best of six by local
 score; the 2026-11-13 seed was the first to finish; from 2026-11-16 on we upload seed 0 by rule. The
@@ -512,8 +527,10 @@ Correlation over the scored uploads (`proxy_validation.py report`; slopes from a
 | `main.py` score | 6 | 0.970 | 0.943 | 0.52 |
 | Challenge score | 7 | 0.917 | 0.929 | 0.49 |
 | `main.py` score | 7 | 0.950 | 0.811 | 0.55 |
+| Challenge score | 8 | 0.879 | 0.952 | 0.55 |
+| `main.py` score | 8 | 0.911 | 0.874 | 0.62 |
 
-The shift mean (4.5) was measured for the five uploads trained for 800 epochs or more:
+The shift mean (4.5) was measured for the uploads trained for 800 epochs or more:
 
 | Upload | Clean challenge score | Shift mean | Leaderboard |
 |---|---:|---:|---:|
@@ -522,11 +539,15 @@ The shift mean (4.5) was measured for the five uploads trained for 800 epochs or
 | `b128-e800-r18`, seed 0 | 0.755 | 0.657 | 0.6173 |
 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.733 | 0.6397 |
 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.747 | 0.6470 |
+| the same, exported with `--flip-average` | 0.779 | 0.757 | 0.6743 |
 
-Over these five, the shift mean correlates with the leaderboard far better than the clean score
+Over the first five, the shift mean correlates with the leaderboard far better than the clean score
 (Pearson 0.96 against 0.71; Spearman 0.70 against 0.80). Its slope is small (about 0.26 leaderboard
-points per shift-mean point), so the leaderboard does not consist of such shifts alone. Five points
-are a hint, not proof.
+points per shift-mean point), so the leaderboard does not consist of such shifts alone. With the
+flip-averaged export as a sixth point both correlate about equally (Pearson 0.90 for the shift mean,
+0.91 for the clean score; Spearman 0.83 and 0.89), because the readout raised the clean score more
+than the shift mean. The sixth point shares its weights with the fifth. Six points are a hint, not
+proof.
 
 - The local scores ranked the first four uploads in the leaderboard's order. The degradation upload
   breaks it: its local scores are about those of the 1600-epoch upload (slightly lower by both), but
@@ -534,8 +555,8 @@ are a hint, not proof.
   seed 5 upload also swap places, within 0.2 leaderboard points.) A clean-image proxy cannot see the
   robustness the degradation adds; the shift mean (4.5) can, so it belongs next to the clean score
   when we choose a model.
-- The leaderboard compresses differences: a local gain of 1 point is worth about 0.4-0.5 leaderboard
-  points. In absolute terms the local challenge scores are higher, by 4 points for the weakest upload
+- The leaderboard compresses differences: a local gain of 1 point is worth about 0.4-0.6 leaderboard
+  points (slopes 0.40-0.62, depending on the score and the number of uploads). In absolute terms the local challenge scores are higher, by 4 points for the weakest upload
   and 12-15 points for the others. A likely reason: the leaderboard tests held-out images and new
   classes, our scorer tests images seen in training.
 - Before the 2026-11-17 refresh we predicted 0.61-0.63 for the 1600-epoch upload from a line through
@@ -545,7 +566,9 @@ are a hint, not proof.
 - For the degradation upload both lines predicted 0.617-0.621; it scored 0.6397 (4.5).
 - For the masked-views upload the lines predicted 0.618-0.624, the robustness reading about
   0.64-0.645; it scored 0.6470 (4.6).
-- Seven points are still weak evidence. More points, for example from the group's other methods scored
+- For the flip-averaged export we predicted 0.650-0.652; it scored 0.6743 (4.7). The last three
+  uploads all scored 2-3 points above what the clean-score lines predicted.
+- Eight points are still weak evidence. More points, for example from the group's other methods scored
   with the same `challenge_score.py` and `shift_score.py`, would make the check stronger.
 
 ## 6. Open points and next steps
@@ -557,7 +580,7 @@ are a hint, not proof.
    the group is still open.
 2. **`main.py` defaults:** still batch 128, 200 epochs, no degradation and no masking. To change to
    800 epochs (decision 2026-11-16) and, if the group agrees, `--degrade-probability 0.3` (4.5) and
-   `--mask-ratio 0.3` (4.6). Epsilon can stay
+   `--mask-ratio 0.3` (4.6), plus `--flip-average` (4.7). Epsilon can stay
    at the paper's 0.05, since 0.03 makes no difference at 800 epochs. Still to do: confirm the recipe
    exactly as handed in (defaults, so no loader workers) once with seeds 0-5 on Hydra.
 3. **Retrain budget:** unknown; treated as no constraint for now (decision 2026-11-12). 800 epochs take
@@ -579,8 +602,8 @@ are a hint, not proof.
    uploads, since only the latest upload counts. The best model must be uploaded again last.
 7. **Robustness:** shift score and degradation are done and merged into `main` (4.5). Open: whether
    other strengths or kinds of degradation help further.
-8. **Readout:** `--flip-average` helps locally (4.7); its leaderboard test is the upload of
-   2026-11-30. If it holds, it belongs in the `main.py` defaults with the rest of the recipe.
+8. **Readout:** `--flip-average` helps locally and on the leaderboard (+2.7 with the same weights,
+   4.7), so it belongs in the `main.py` defaults with the rest of the recipe.
 9. **Masked views (branch `masking`):** done for ratio 0.3 (4.6). Open: the control with two unmasked
    extra copies, other ratios, the patch-level Sinkhorn targets, and merging the branch into `main`.
 10. **Step-matched batch control:** open. Batch 32 for 200 epochs makes as many optimiser steps as

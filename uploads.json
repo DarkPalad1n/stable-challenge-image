@@ -77,7 +77,7 @@
     "sha256": "c6f425532f358043ff1c32daed6a95eefae2dce68dd9be9f8a98e6a199d751eb",
     "challenge_score": 0.7789,
     "main_score": 0.7773,
-    "leaderboard_score": null,
+    "leaderboard_score": 0.6743,
     "note": "same weights as the 2026-11-21 upload, exported with --flip-average; predicted 0.650-0.652, below 0.645 argues against"
   }
 ]
