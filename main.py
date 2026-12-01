@@ -58,6 +58,11 @@ def parse_arguments(argv=None):
     parser.add_argument("--flip-average", action="store_true",
                         help="export an encoder that averages the embeddings of each image and of the image "
                              "mirrored left-right (swav.FlipAverage); training is unchanged")
+    parser.add_argument("--zoom-average", action="store_true",
+                        help="export an encoder that averages the embeddings of six views: centre crops of "
+                             f"{', '.join(map(str, swav.ZOOM_CROP_SIZES))} px, each enlarged to {swav.IMAGE_SIZE} px, "
+                             "and their mirror images (swav.ZoomFlipAverage); training is unchanged. "
+                             "Includes the mirror images, so not together with --flip-average")
 
     training = parser.add_argument_group("training")
     training.add_argument("--epochs", type=int, default=200)
@@ -184,6 +189,8 @@ def main(argv=None):
         raise ValueError(f"--patch-prototypes {args.patch_prototypes} must be at least 0")
     if args.patch_prototypes > 0 and (args.mask_ratio == 0 or args.backbone != "resnet9"):
         raise ValueError("--patch-prototypes needs --mask-ratio above 0 and the resnet9 backbone")
+    if args.flip_average and args.zoom_average:
+        raise ValueError("--zoom-average already averages over the mirror images; drop --flip-average")
     args.output.mkdir(parents=True, exist_ok=False)
     device = training.resolve_device(args.device)
     training.seed_everything(args.seed)
@@ -222,7 +229,8 @@ def main(argv=None):
         )
         record = {"epoch": epoch, "loss": round(mean_loss, 4), "train_seconds": round(time.time() - epoch_start, 1)}
         if is_evaluation_epoch(epoch, args):
-            score = training.export_and_evaluate(model, args.output / "model.onnx", args.data, args.flip_average)
+            score = training.export_and_evaluate(model, args.output / "model.onnx", args.data, args.flip_average,
+                                                 args.zoom_average)
             record["score"] = round(score, 4)
             if args.keep_evaluated_models:
                 shutil.copyfile(args.output / "model.onnx", evaluated_model_path(args.output, epoch))

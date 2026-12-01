@@ -49,6 +49,8 @@ BATCHNORM_MOMENTUM = 0.9
 MASK_PATCH_SIZE = 8
 RESNET9_MAP_CHANNELS = 256  # channels of the ResNet9's last feature map, before its 2x2 max pooling
 PATCH_HIDDEN_DIM = 512  # hidden width of the patch head (1x1 convolutions)
+IMAGE_SIZE = 96  # side length in pixels of the challenge images
+ZOOM_CROP_SIZES = (96, 80, 64)  # side lengths of the centre crops that ZoomFlipAverage averages over
 
 
 def mask_patches(images, ratio, generator, return_hidden=False):
@@ -178,6 +180,33 @@ class FlipAverage(nn.Module):
 
     def forward(self, images):
         return (self.encoder(images) + self.encoder(torch.flip(images, dims=[3]))) / 2
+
+
+class ZoomFlipAverage(nn.Module):
+    """An encoder whose output is the mean over centre crops of an image, enlarged to full size, and their mirror images.
+
+    With the default sizes there are six views: the image, its centre crops of 80 and 64 pixels (the
+    middle 69 % and 44 % of its area) enlarged to 96 pixels, and each of the three mirrored left-right.
+    Training shows the encoder global crops of 14 to 100 % of the image area at 96 pixels, so the
+    enlarged centre crops are views it knows. ``main.py --zoom-average`` exports the backbone wrapped in
+    this. The weights are unchanged; inference takes six passes.
+    """
+
+    def __init__(self, encoder, crop_sizes=ZOOM_CROP_SIZES, image_size=IMAGE_SIZE):
+        super().__init__()
+        self.encoder, self.crop_sizes, self.image_size = encoder, tuple(crop_sizes), image_size
+
+    def forward(self, images):
+        embeddings = []
+        for size in self.crop_sizes:
+            start = (self.image_size - size) // 2
+            view = images[:, :, start:start + size, start:start + size]
+            if size != self.image_size:
+                # A scale factor instead of an output size: with an output size, the ONNX export cannot
+                # infer the map size that the ResNet9's adaptive pooling needs. Both resize the same way.
+                view = F.interpolate(view, scale_factor=self.image_size / size, mode="bilinear", align_corners=False)
+            embeddings += [self.encoder(view), self.encoder(torch.flip(view, dims=[3]))]
+        return torch.stack(embeddings).mean(dim=0)
 
 
 class SwAVModel(nn.Module):

@@ -177,7 +177,7 @@ def probe_score(model_path, data_path):
     return float((evaluate.Ridge().fit(features, labels).loo_pred == labels).mean())
 
 
-def export_and_evaluate(model, onnx_path, data_path, flip_average=False):
+def export_and_evaluate(model, onnx_path, data_path, flip_average=False, zoom_average=False):
     """Export the backbone in the submission format and return its probe score.
 
     The export works on a copy, because ``export_onnx`` moves its model to the CPU and
@@ -187,10 +187,16 @@ def export_and_evaluate(model, onnx_path, data_path, flip_average=False):
     Args:
         flip_average: Export ``swav.FlipAverage`` around the backbone: the mean of the embeddings
             of an image and of the image mirrored left-right.
+        zoom_average: Export ``swav.ZoomFlipAverage`` around the backbone: the mean over enlarged
+            centre crops and their mirror images. Not together with ``flip_average``.
     """
+    if flip_average and zoom_average:
+        raise ValueError("zoom_average already includes the mirror images; set only one of the two")
     encoder = copy.deepcopy(model.backbone)
     if flip_average:
         encoder = swav.FlipAverage(encoder)
+    if zoom_average:
+        encoder = swav.ZoomFlipAverage(encoder)
     with torch.random.fork_rng(devices=[]):
         export_onnx(encoder, str(onnx_path))
     return probe_score(onnx_path, data_path)

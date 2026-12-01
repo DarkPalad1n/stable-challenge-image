@@ -351,6 +351,44 @@ def test_flip_average_exports_the_same_embeddings(tmp_path):
     assert os.path.getsize(onnx_path) < SUBMISSION_SIZE_CAP_BYTES
 
 
+def test_zoom_average_is_the_mean_over_six_enlarged_centre_crops_and_mirror_images():
+    encoder = swav.SwAVModel(NUM_PROTOTYPES).backbone.eval()
+    images = torch.randn(3, 3, 96, 96, generator=torch.Generator().manual_seed(0))
+    views = [images]
+    for size in (80, 64):
+        start = (96 - size) // 2
+        crop = images[:, :, start:start + size, start:start + size]
+        views.append(F.interpolate(crop, size=(96, 96), mode="bilinear", align_corners=False))
+    with torch.no_grad():
+        averaged = swav.ZoomFlipAverage(encoder)(images)
+        expected = torch.stack([encoder(view) for view in views] + [encoder(view.flip(3)) for view in views]).mean(0)
+        torch.testing.assert_close(averaged, expected, rtol=1e-4, atol=1e-5)
+        # Every crop is centred, so mirroring the image only mirrors each view: the set of views stays the same.
+        torch.testing.assert_close(swav.ZoomFlipAverage(encoder)(images.flip(3)), averaged, rtol=1e-4, atol=1e-5)
+
+
+def test_zoom_average_with_only_the_full_image_is_the_flip_average():
+    encoder = swav.SwAVModel(NUM_PROTOTYPES).backbone.eval()
+    images = torch.randn(2, 3, 96, 96, generator=torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        torch.testing.assert_close(swav.ZoomFlipAverage(encoder, crop_sizes=(96,))(images),
+                                   swav.FlipAverage(encoder)(images))
+
+
+@pytest.mark.parametrize("backbone", swav.BACKBONES)
+def test_zoom_average_exports_the_same_embeddings(backbone, tmp_path):
+    ort = pytest.importorskip("onnxruntime")
+    encoder = swav.ZoomFlipAverage(swav.SwAVModel(NUM_PROTOTYPES, backbone).backbone).eval()
+    onnx_path = export_onnx(encoder, str(tmp_path / "model.onnx"))
+    images = torch.randn(3, 3, 96, 96, generator=torch.Generator().manual_seed(1))
+    session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+    exported = session.run(None, {session.get_inputs()[0].name: images.numpy()})[0]
+    with torch.no_grad():
+        expected = encoder(images)
+    torch.testing.assert_close(torch.from_numpy(exported)[:, :expected.shape[1]], expected, rtol=1e-4, atol=1e-4)
+    assert os.path.getsize(onnx_path) < SUBMISSION_SIZE_CAP_BYTES
+
+
 @pytest.mark.parametrize("backbone", swav.BACKBONES)
 def test_backbone_fits_the_submission_format(backbone, tmp_path):
     encoder = swav.SwAVModel(NUM_PROTOTYPES, backbone).backbone.eval()

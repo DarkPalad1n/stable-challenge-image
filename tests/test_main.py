@@ -33,6 +33,7 @@ def test_defaults_are_the_configuration_we_hand_in():
         "degrade_probability": 0.0,
         "backbone": "resnet9", "prototypes": 300, "epsilon": 0.05, "sinkhorn_iterations": 3, "temperature": 0.1,
         "freeze_prototypes_epochs": 1, "queue_length": 0, "mask_ratio": 0.0, "flip_average": False,
+        "zoom_average": False,
         "patch_prototypes": 0, "patch_weight": 1.0,
     }
     assert {name: settings[name] for name in expected} == expected
@@ -175,6 +176,22 @@ def test_flip_average_changes_the_export_but_not_the_training(eval_data, tmp_pat
     assert (tmp_path / "flipped" / "model.onnx").read_bytes() != (tmp_path / "plain" / "model.onnx").read_bytes()
     config = json.loads((tmp_path / "flipped" / "config.json").read_text())
     assert config["settings"]["flip_average"] is True
+
+
+def test_zoom_average_changes_the_export_but_not_the_training(eval_data, tmp_path):
+    flipped = train(eval_data, tmp_path / "flipped", "--epochs", "1", "--flip-average")
+    zoomed = train(eval_data, tmp_path / "zoomed", "--epochs", "1", "--zoom-average")
+    assert zoomed[0]["loss"] == flipped[0]["loss"]
+    assert (tmp_path / "zoomed" / "checkpoint.pt").read_bytes() == (tmp_path / "flipped" / "checkpoint.pt").read_bytes()
+    assert (tmp_path / "zoomed" / "model.onnx").read_bytes() != (tmp_path / "flipped" / "model.onnx").read_bytes()
+    config = json.loads((tmp_path / "zoomed" / "config.json").read_text())
+    assert config["settings"]["zoom_average"] is True and config["settings"]["flip_average"] is False
+
+
+def test_zoom_and_flip_average_are_checked_before_anything_is_written(eval_data, tmp_path):
+    with pytest.raises(ValueError, match="--zoom-average"):
+        train(eval_data, tmp_path / "run", "--zoom-average", "--flip-average")
+    assert not (tmp_path / "run").exists()
 
 
 def test_patch_loss_changes_training_repeats_and_keeps_the_export_format(eval_data, tmp_path):
