@@ -14,6 +14,8 @@ import torch
 from datasets import Dataset
 
 import evaluate
+import swav
+import swav_data
 from export_onnx import export_onnx
 
 
@@ -70,7 +72,8 @@ def make_scheduler(optimizer, schedule, warmup_steps, total_steps):
         optimizer, lambda step: learning_rate_factor(step, schedule, warmup_steps, total_steps))
 
 
-def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prototypes, queue=None, scheduler=None):
+def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prototypes, queue=None, scheduler=None,
+                    mask_ratio=0.0, mask_generator=None):
     """Run one pass over the training data and return the mean loss.
 
     Args:
@@ -88,12 +91,23 @@ def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prot
             batches only.
         scheduler: Optional learning-rate scheduler from ``make_scheduler``, advanced
             after every optimiser step. Without one the learning rate stays as it is.
+        mask_ratio: If above 0, every global crop gets a masked copy (``swav.mask_patches``
+            with this share of hidden patches). The copies are appended after the local
+            crops, so like them they only predict the targets of the global crops.
+        mask_generator: CPU ``torch.Generator`` for the hidden patches; required if
+            ``mask_ratio`` is above 0.
     """
     model.train()
     total_loss = 0.0
     for crops in loader:
         model.normalize_prototypes()
-        crop_projections, crop_scores = model([crop.to(device) for crop in crops])
+        crops = [crop.to(device) for crop in crops]
+        num_masked = 0
+        if mask_ratio > 0:
+            global_crops = crops[:swav_data.NUM_GLOBAL_CROPS]
+            masked = [swav.mask_patches(crop, mask_ratio, mask_generator) for crop in global_crops]
+            crops, num_masked = crops + masked, len(masked)
+        crop_projections, crop_scores = model(crops, num_masked)
         queue_scores = None
         if queue is not None:
             if queue.is_full:
@@ -145,13 +159,20 @@ def probe_score(model_path, data_path):
     return float((evaluate.Ridge().fit(features, labels).loo_pred == labels).mean())
 
 
-def export_and_evaluate(model, onnx_path, data_path):
+def export_and_evaluate(model, onnx_path, data_path, flip_average=False):
     """Export the backbone in the submission format and return its probe score.
 
     The export works on a copy, because ``export_onnx`` moves its model to the CPU and
     into eval mode. It also draws a random test input, so the CPU random state is saved
     and restored: an evaluation must not change the rest of the training run.
+
+    Args:
+        flip_average: Export ``swav.FlipAverage`` around the backbone: the mean of the embeddings
+            of an image and of the image mirrored left-right.
     """
+    encoder = copy.deepcopy(model.backbone)
+    if flip_average:
+        encoder = swav.FlipAverage(encoder)
     with torch.random.fork_rng(devices=[]):
-        export_onnx(copy.deepcopy(model.backbone), str(onnx_path))
+        export_onnx(encoder, str(onnx_path))
     return probe_score(onnx_path, data_path)
