@@ -93,8 +93,9 @@ def parse_arguments(argv=None):
     swav_settings = parser.add_argument_group("SwAV")
     swav_settings.add_argument("--backbone", choices=swav.BACKBONES, default="resnet9",
                                help="encoder to train from random weights: resnet9 (3.49M parameters, 1024 "
-                                    "features) or resnet18-narrow (4.37M parameters, 320 features, zero-padded "
-                                    "to 1024 on export)")
+                                    "features), resnet18-narrow (4.37M parameters, 320 features, zero-padded "
+                                    "to 1024 on export) or resnet9-mp (the resnet9 with magnitude-preserving "
+                                    "layers instead of BatchNorm, swav.MPResnet9)")
     swav_settings.add_argument("--prototypes", type=int, default=300)
     swav_settings.add_argument("--epsilon", type=float, default=0.05, help="Sinkhorn entropy regularisation")
     swav_settings.add_argument("--sinkhorn-iterations", type=int, default=3)
@@ -187,8 +188,8 @@ def main(argv=None):
         raise ValueError(f"--mask-ratio {args.mask_ratio} must lie in [0, 1)")
     if args.patch_prototypes < 0:
         raise ValueError(f"--patch-prototypes {args.patch_prototypes} must be at least 0")
-    if args.patch_prototypes > 0 and (args.mask_ratio == 0 or args.backbone != "resnet9"):
-        raise ValueError("--patch-prototypes needs --mask-ratio above 0 and the resnet9 backbone")
+    if args.patch_prototypes > 0 and (args.mask_ratio == 0 or args.backbone not in ("resnet9", "resnet9-mp")):
+        raise ValueError("--patch-prototypes needs --mask-ratio above 0 and a resnet9 backbone")
     if args.flip_average and args.zoom_average:
         raise ValueError("--zoom-average already averages over the mirror images; drop --flip-average")
     args.output.mkdir(parents=True, exist_ok=False)

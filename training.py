@@ -105,7 +105,7 @@ def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prot
     model.train()
     total_loss = 0.0
     for crops in loader:
-        model.normalize_prototypes()
+        model.normalize_weights()
         crops = [crop.to(device) for crop in crops]
         num_masked = 0
         hidden = []

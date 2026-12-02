@@ -406,12 +406,70 @@ def test_narrow_resnet18_has_the_documented_size_and_output():
     assert backbone.eval()(torch.randn(2, 3, 96, 96)).shape == (2, output_dim)
 
 
-@pytest.mark.parametrize("backbone", swav.BACKBONES)
+@pytest.mark.parametrize("backbone", ["resnet9", "resnet18-narrow"])
 def test_backbone_batchnorm_follows_the_last_pass(backbone):
     # embed_crops relies on this: the exported running statistics must come from the 96-pixel pass.
     encoder, _ = swav.make_backbone(backbone)
     batchnorms = [module for module in encoder.modules() if isinstance(module, torch.nn.BatchNorm2d)]
     assert batchnorms and all(module.momentum == swav.BATCHNORM_MOMENTUM for module in batchnorms)
+
+
+def test_mp_resnet9_is_the_resnet9_with_magnitude_preserving_layers_instead_of_batchnorm():
+    mp, _ = swav.make_backbone("resnet9-mp")
+    plain, _ = swav.make_backbone("resnet9")
+    assert not any(isinstance(module, torch.nn.BatchNorm2d) for module in mp.modules())
+    assert not any(isinstance(module, torch.nn.Conv2d) for module in mp.modules())
+    # Every convolution keeps its shape; only the BatchNorm scales and shifts are gone.
+    conv_shapes = [tuple(m.weight.shape) for m in plain.modules() if isinstance(m, torch.nn.Conv2d)]
+    assert [tuple(m.weight.shape) for m in mp.modules() if isinstance(m, swav.MPConv2d)] == conv_shapes
+    assert mp.fc.weight.shape == plain.fc.weight.shape
+
+
+def test_mp_conv_filters_are_zero_centred_unit_vectors_whatever_is_stored():
+    conv = swav.MPConv2d(4, 6)
+    with torch.no_grad():
+        conv.weight.mul_(5).add_(2)
+    images = torch.randn(2, 4, 8, 8)
+    filters = conv.normalized_weight().flatten(1)
+    torch.testing.assert_close(filters.mean(dim=1), torch.zeros(6), atol=1e-6, rtol=0)
+    torch.testing.assert_close(filters.norm(dim=1), torch.ones(6))
+    before = conv(images)
+    conv.normalize_()
+    torch.testing.assert_close(conv.weight.flatten(1).norm(dim=1), torch.ones(6))
+    torch.testing.assert_close(conv(images), before)
+
+
+def test_mp_layers_keep_the_magnitude_of_white_noise():
+    torch.manual_seed(0)
+    noise = torch.randn(64, 128, 12, 12)
+    with torch.no_grad():
+        # Away from the border, where zero padding lowers the magnitude.
+        assert swav.MPConv2d(128, 128)(noise)[:, :, 1:-1, 1:-1].pow(2).mean().item() == pytest.approx(1, abs=0.05)
+        assert swav.mp_leaky_relu(noise).pow(2).mean().item() == pytest.approx(1, abs=0.05)
+        block = swav.MPResidualBlock(128)
+        assert block(noise).pow(2).mean().item() == pytest.approx(1, abs=0.2)
+
+
+def test_mp_embedding_does_not_depend_on_the_batch_or_the_mode():
+    encoder = swav.MPResnet9()
+    images = torch.randn(4, 3, 96, 96, generator=torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        together = encoder.train()(images)
+        torch.testing.assert_close(encoder(images[:1]), together[:1], rtol=1e-4, atol=1e-5)
+        torch.testing.assert_close(encoder.eval()(images), together)
+
+
+def test_normalize_weights_rescales_the_mp_filters_and_the_prototypes():
+    model = swav.SwAVModel(NUM_PROTOTYPES, "resnet9-mp")
+    convs = [module for module in model.backbone.modules() if isinstance(module, swav.MPConv2d)]
+    with torch.no_grad():
+        for conv in convs:
+            conv.weight.mul_(3)
+        model.prototypes.weight.mul_(3)
+    model.normalize_weights()
+    for conv in convs:
+        torch.testing.assert_close(conv.weight.flatten(1).norm(dim=1), torch.ones(conv.weight.shape[0]))
+    torch.testing.assert_close(model.prototypes.weight.norm(dim=1), torch.ones(NUM_PROTOTYPES))
 
 
 def test_same_seed_gives_the_same_starting_weights():

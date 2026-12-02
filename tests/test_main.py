@@ -159,6 +159,16 @@ def test_narrow_resnet18_trains_and_exports_a_valid_submission(eval_data, tmp_pa
     assert config["settings"]["backbone"] == "resnet18-narrow"
 
 
+def test_mp_resnet9_trains_with_every_option_and_repeats(eval_data, tmp_path):
+    options = ["--epochs", "2", "--backbone", "resnet9-mp", "--degrade-probability", "0.3", "--mask-ratio", "0.5",
+               "--patch-prototypes", "8", "--zoom-average"]
+    history = train(eval_data, tmp_path / "run", *options)
+    again = train(eval_data, tmp_path / "again", *options)
+    assert history == [{**record, "train_seconds": first["train_seconds"]} for record, first in zip(again, history)]
+    assert all(record["loss"] == record["loss"] for record in history)  # no NaN
+    assert (tmp_path / "run" / "model.onnx").read_bytes() == (tmp_path / "again" / "model.onnx").read_bytes()
+
+
 def test_masked_views_change_training_and_repeat_with_the_same_seed(eval_data, tmp_path):
     default = train(eval_data, tmp_path / "default", "--epochs", "1")
     masked = train(eval_data, tmp_path / "masked", "--epochs", "1", "--mask-ratio", "0.5")

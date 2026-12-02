@@ -39,7 +39,9 @@ EMBEDDING_DIM = 1024  # the submission's embedding size; smaller backbone output
 PROJECTOR_HIDDEN_DIM = 1024
 PROJECTION_DIM = 128
 
-BACKBONES = ("resnet9", "resnet18-narrow")
+BACKBONES = ("resnet9", "resnet18-narrow", "resnet9-mp")
+MP_LEAKY_SLOPE = 0.2  # negative slope of the magnitude-preserving leaky ReLU
+MP_RESIDUAL_WEIGHT = 0.3  # share of the residual branch in a magnitude-preserving sum, as in EDM2's encoder
 NARROW_RESNET18_WIDTHS = (40, 80, 160, 320)  # channels of the four stages
 # stable-pretraining's Resnet9 uses this BatchNorm momentum, so the running statistics follow the last
 # backbone pass (see SwAVModel.embed_crops). The narrow ResNet18 uses the same value.
@@ -151,15 +153,106 @@ class NarrowResNet18(nn.Module):
         return self.layers(images)
 
 
+class MPConv2d(nn.Module):
+    """Convolution without bias whose filters are zero-centred and of unit L2 length, so it preserves magnitudes.
+
+    Each output channel sums its inputs with a filter of mean 0 and length 1. For inputs of unit
+    variance that are uncorrelated, the outputs then have unit variance as well, which is what
+    BatchNorm otherwise enforces. The forward pass normalises the filters, so the output does not
+    depend on the stored length; ``normalize_`` also rescales the stored filters before each
+    training step ("forced weight normalisation", Karras et al., 2024), so the optimiser's steps keep
+    the same relative size throughout training.
+    """
+
+    def __init__(self, in_channels, out_channels, kernel_size=3):
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(out_channels, in_channels, kernel_size, kernel_size))
+        self.padding = kernel_size // 2
+        self.normalize_()
+
+    def normalized_weight(self):
+        centred = self.weight - self.weight.mean(dim=(1, 2, 3), keepdim=True)
+        return F.normalize(centred.flatten(1), dim=1).view_as(self.weight)
+
+    @torch.no_grad()
+    def normalize_(self):
+        self.weight.copy_(self.normalized_weight())
+
+    def forward(self, x):
+        return F.conv2d(x, self.normalized_weight(), padding=self.padding)
+
+
+def mp_leaky_relu(x):
+    """Leaky ReLU scaled so that a standard normal input keeps unit second moment."""
+    return F.leaky_relu(x, MP_LEAKY_SLOPE) / math.sqrt((1 + MP_LEAKY_SLOPE ** 2) / 2)
+
+
+class MPLeakyReLU(nn.Module):
+    def forward(self, x):
+        return mp_leaky_relu(x)
+
+
+class MPResidualBlock(nn.Module):
+    """stable-pretraining's ResNet9 residual block with BatchNorm and ReLU swapped for magnitude-preserving layers.
+
+    The shortcut and the residual branch are combined by a weighted sum whose weights have unit
+    squared sum, so two uncorrelated inputs of unit variance give an output of unit variance.
+    """
+
+    def __init__(self, channels):
+        super().__init__()
+        self.conv_res1 = MPConv2d(channels, channels)
+        self.conv_res2 = MPConv2d(channels, channels)
+
+    def forward(self, x):
+        out = mp_leaky_relu(self.conv_res2(mp_leaky_relu(self.conv_res1(x))))
+        weight = MP_RESIDUAL_WEIGHT
+        return ((1 - weight) * x + weight * out) / math.sqrt((1 - weight) ** 2 + weight ** 2)
+
+
+class MPResnet9(nn.Module):
+    """stable-pretraining's ResNet9 with every BatchNorm and ReLU swapped for magnitude-preserving layers.
+
+    Same layers, channels, pooling and final 1024 x 1024 linear layer as ``spt.backbone.Resnet9``
+    (same ``conv`` and ``fc`` attributes, so ``SwAVModel.backbone_with_map`` works unchanged), but:
+    each convolution plus BatchNorm becomes an ``MPConv2d``, each ReLU a leaky ReLU scaled to keep
+    magnitudes, and each residual sum a magnitude-preserving weighted sum. The idea follows the
+    magnitude-preserving layers of EDM2 (Karras et al., 2024). Without BatchNorm, an image's
+    embedding never depends on the other images of its batch, in training as in evaluation.
+    """
+
+    def __init__(self, output_dim=EMBEDDING_DIM):
+        super().__init__()
+        self.conv = nn.Sequential(
+            MPConv2d(3, 64), MPLeakyReLU(),
+            MPConv2d(64, 128), MPLeakyReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+            MPResidualBlock(128),
+            MPConv2d(128, 256), MPLeakyReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+            MPConv2d(256, 256), MPLeakyReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+            MPResidualBlock(256),
+            nn.AdaptiveMaxPool2d((2, 2)),
+        )
+        self.fc = nn.Linear(1024, output_dim)
+
+    def forward(self, images):
+        return self.fc(self.conv(images).flatten(1))
+
+
 def make_backbone(name):
     """Build a randomly initialised backbone and return it with its output size.
 
     Args:
-        name: One of ``BACKBONES``: "resnet9" (stable-pretraining's ResNet9, 1024 features) or
-            "resnet18-narrow" (``NarrowResNet18``, 320 features).
+        name: One of ``BACKBONES``: "resnet9" (stable-pretraining's ResNet9, 1024 features),
+            "resnet18-narrow" (``NarrowResNet18``, 320 features) or "resnet9-mp" (``MPResnet9``,
+            the ResNet9 with magnitude-preserving layers instead of BatchNorm, 1024 features).
     """
     if name == "resnet9":
         return spt.backbone.Resnet9(EMBEDDING_DIM, 3), EMBEDDING_DIM
+    if name == "resnet9-mp":
+        return MPResnet9(), EMBEDDING_DIM
     if name == "resnet18-narrow":
         backbone = NarrowResNet18()
         return backbone, backbone.output_dim
@@ -235,8 +328,8 @@ class SwAVModel(nn.Module):
         self.patch_projector = None
         self.patch_prototypes = None
         if num_patch_prototypes > 0:
-            if backbone != "resnet9":
-                raise ValueError(f"patch prototypes need the resnet9 backbone, not {backbone!r}")
+            if backbone not in ("resnet9", "resnet9-mp"):
+                raise ValueError(f"patch prototypes need a resnet9 backbone, not {backbone!r}")
             self.patch_projector = nn.Sequential(
                 nn.Conv2d(RESNET9_MAP_CHANNELS, PATCH_HIDDEN_DIM, 1),
                 nn.BatchNorm2d(PATCH_HIDDEN_DIM),
@@ -252,6 +345,16 @@ class SwAVModel(nn.Module):
         self.prototypes.weight.copy_(F.normalize(self.prototypes.weight, dim=1))
         if self.patch_prototypes is not None:
             self.patch_prototypes.weight.copy_(F.normalize(self.patch_prototypes.weight, dim=1))
+
+    def normalize_weights(self):
+        """Rescale the prototypes and the filters of magnitude-preserving convolutions. Call this before each training step.
+
+        Only ``MPResnet9`` has such filters; for the other backbones this is ``normalize_prototypes``.
+        """
+        self.normalize_prototypes()
+        for module in self.backbone.modules():
+            if isinstance(module, MPConv2d):
+                module.normalize_()
 
     def backbone_with_map(self, images):
         """The ResNet9's output and its last feature map [batch, 256, height / 8, width / 8].
