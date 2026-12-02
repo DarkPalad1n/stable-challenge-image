@@ -79,5 +79,14 @@
     "main_score": 0.7773,
     "leaderboard_score": 0.6743,
     "note": "same weights as the 2026-11-21 upload, exported with --flip-average; predicted 0.650-0.652, below 0.645 argues against"
+  },
+  {
+    "date": "2026-12-01",
+    "name": "b128-e800-degrade0.3-mask0.3-s0-zoom",
+    "sha256": "31048963e530c954fce91479f5da531cad93fa1f4254925f9248b397007f9a46",
+    "challenge_score": 0.7888,
+    "main_score": 0.784,
+    "leaderboard_score": null,
+    "note": "same weights as the flip upload; export --zoom-average (6 views); predicted LB 0.680-0.690"
   }
 ]
