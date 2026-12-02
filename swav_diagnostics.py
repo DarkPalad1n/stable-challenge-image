@@ -154,7 +154,8 @@ def diagnose(run_dir, data_path, batch_size=None, device="cpu", domain_of_class=
         color_jitter=settings.get("color_jitter", swav_data.DEFAULT_COLOR_JITTER),
         blur_probability=settings.get("blur_probability", 0.0),
         local_crop_area=settings.get("local_crop_area", swav_data.LOCAL_CROP_AREA),
-        degrade_probability=settings.get("degrade_probability", 0.0))
+        degrade_probability=settings.get("degrade_probability", 0.0),
+        num_local_crops=settings.get("local_crops", swav_data.NUM_LOCAL_CROPS))
     result = {"batch_size": batch_size, "prototypes": num_prototypes, "max_entropy": math.log(num_prototypes),
               "target_entropy": target_entropy(model, loader, settings["epsilon"], settings["sinkhorn_iterations"],
                                                device)}

@@ -29,7 +29,7 @@ def test_defaults_are_the_configuration_we_hand_in():
         "seed": 0, "num_workers": 0,
         "epochs": 200, "batch_size": 128, "learning_rate": 5e-4, "weight_decay": 0.05,
         "lr_schedule": "constant", "warmup_epochs": 0,
-        "color_jitter": [0.4, 0.4, 0.2, 0.1], "blur_probability": 0.0, "local_crop_area": [0.05, 0.14],
+        "color_jitter": [0.4, 0.4, 0.2, 0.1], "blur_probability": 0.0, "local_crop_area": [0.05, 0.14], "local_crops": 4,
         "degrade_probability": 0.0,
         "backbone": "resnet9", "prototypes": 300, "epsilon": 0.05, "sinkhorn_iterations": 3, "temperature": 0.1,
         "freeze_prototypes_epochs": 1, "queue_length": 0, "mask_ratio": 0.0, "flip_average": False,
@@ -216,6 +216,22 @@ def test_patch_prototypes_are_checked_before_anything_is_written(eval_data, tmp_
 def test_mask_ratio_is_checked_before_anything_is_written(eval_data, tmp_path, ratio):
     with pytest.raises(ValueError, match="--mask-ratio"):
         train(eval_data, tmp_path / "run", "--mask-ratio", ratio)
+    assert not (tmp_path / "run").exists()
+
+
+def test_more_local_crops_change_training_and_repeat_with_the_same_seed(eval_data, tmp_path):
+    default = train(eval_data, tmp_path / "default", "--epochs", "1", "--mask-ratio", "0.5")
+    more = train(eval_data, tmp_path / "more", "--epochs", "1", "--mask-ratio", "0.5", "--local-crops", "6")
+    again = train(eval_data, tmp_path / "again", "--epochs", "1", "--mask-ratio", "0.5", "--local-crops", "6")
+    assert more[0]["loss"] != default[0]["loss"]
+    assert more[0]["loss"] == again[0]["loss"] and more[0]["score"] == again[0]["score"]
+    config = json.loads((tmp_path / "more" / "config.json").read_text())
+    assert config["settings"]["local_crops"] == 6
+
+
+def test_local_crops_are_checked_before_anything_is_written(eval_data, tmp_path):
+    with pytest.raises(ValueError, match="--local-crops"):
+        train(eval_data, tmp_path / "run", "--local-crops", "-1")
     assert not (tmp_path / "run").exists()
 
 

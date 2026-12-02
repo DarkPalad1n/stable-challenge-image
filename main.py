@@ -89,6 +89,9 @@ def parse_arguments(argv=None):
                               metavar=("MIN", "MAX"),
                               help="fraction of the image area a local crop covers, before it is resized to "
                                    f"{swav_data.LOCAL_CROP_SIZE} px; the SwAV paper uses 0.05 0.14")
+    augmentation.add_argument("--local-crops", type=int, default=swav_data.NUM_LOCAL_CROPS,
+                              help=f"number of local crops per image, besides the {swav_data.NUM_GLOBAL_CROPS} global "
+                                   "crops; the SwAV paper's best runs use 6")
 
     swav_settings = parser.add_argument_group("SwAV")
     swav_settings.add_argument("--backbone", choices=swav.BACKBONES, default="resnet9",
@@ -181,6 +184,8 @@ def main(argv=None):
     smallest_area, largest_area = args.local_crop_area
     if not 0 < smallest_area <= largest_area <= 1:
         raise ValueError(f"--local-crop-area {smallest_area} {largest_area} must satisfy 0 < MIN <= MAX <= 1")
+    if args.local_crops < 0:
+        raise ValueError(f"--local-crops {args.local_crops} must be at least 0")
     if not 0 <= args.degrade_probability <= 1:
         raise ValueError(f"--degrade-probability {args.degrade_probability} must lie in [0, 1]")
     if not 0 <= args.mask_ratio < 1:
@@ -200,7 +205,7 @@ def main(argv=None):
 
     loader = swav_data.make_train_loader(args.data, args.batch_size, args.seed, args.num_workers,
                                          args.color_jitter, args.blur_probability, args.local_crop_area,
-                                         args.degrade_probability)
+                                         args.degrade_probability, args.local_crops)
     if len(loader) == 0:
         raise ValueError(f"--batch-size {args.batch_size} is larger than the training set")
     model = swav.SwAVModel(args.prototypes, args.backbone, args.patch_prototypes).to(device)

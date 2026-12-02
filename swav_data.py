@@ -35,7 +35,7 @@ LOCAL_CROP_SIZE = 48  # pixels, half resolution
 GLOBAL_CROP_AREA = (0.14, 1.0)  # (min, max) fraction of the image area, from the SwAV paper
 LOCAL_CROP_AREA = (0.05, 0.14)  # default; set with main.py --local-crop-area
 NUM_GLOBAL_CROPS = 2
-NUM_LOCAL_CROPS = 4
+NUM_LOCAL_CROPS = 4  # default; set with main.py --local-crops
 DEFAULT_COLOR_JITTER = (0.4, 0.4, 0.2, 0.1)  # brightness, contrast, saturation, hue
 COLOR_JITTER_PROBABILITY = 0.8
 GRAYSCALE_PROBABILITY = 0.2
@@ -143,7 +143,7 @@ def crop_augmentation(crop_size, crop_area, color_jitter=DEFAULT_COLOR_JITTER, b
 
 
 def multicrop_augmentations(color_jitter=DEFAULT_COLOR_JITTER, blur_probability=0.0, local_crop_area=LOCAL_CROP_AREA,
-                            degrade_probability=0.0):
+                            degrade_probability=0.0, num_local_crops=NUM_LOCAL_CROPS):
     """Return one augmentation per crop, global crops first, then local crops.
 
     Args:
@@ -152,12 +152,13 @@ def multicrop_augmentations(color_jitter=DEFAULT_COLOR_JITTER, blur_probability=
         local_crop_area: (min, max) fraction of the image area a local crop covers. Only the
             visible part of the image changes; local crops stay ``LOCAL_CROP_SIZE`` pixels.
         degrade_probability: See ``crop_augmentation``; applies to global and local crops alike.
+        num_local_crops: Number of local crops per image; the SwAV paper's best runs use 6.
     """
     global_crop = crop_augmentation(GLOBAL_CROP_SIZE, GLOBAL_CROP_AREA, color_jitter, blur_probability,
                                     degrade_probability)
     local_crop = crop_augmentation(LOCAL_CROP_SIZE, tuple(local_crop_area), color_jitter, blur_probability,
                                    degrade_probability)
-    return [global_crop] * NUM_GLOBAL_CROPS + [local_crop] * NUM_LOCAL_CROPS
+    return [global_crop] * NUM_GLOBAL_CROPS + [local_crop] * num_local_crops
 
 
 class UnlabelledImages(torch.utils.data.Dataset):
@@ -184,7 +185,8 @@ class UnlabelledImages(torch.utils.data.Dataset):
 
 
 def make_train_loader(parquet_path, batch_size, seed, num_workers=0, color_jitter=DEFAULT_COLOR_JITTER,
-                      blur_probability=0.0, local_crop_area=LOCAL_CROP_AREA, degrade_probability=0.0):
+                      blur_probability=0.0, local_crop_area=LOCAL_CROP_AREA, degrade_probability=0.0,
+                      num_local_crops=NUM_LOCAL_CROPS):
     """Build the shuffled multi-crop loader for SwAV training.
 
     Reproducibility: ``seed`` fixes the order of the images and, with ``num_workers > 0``,
@@ -201,16 +203,17 @@ def make_train_loader(parquet_path, batch_size, seed, num_workers=0, color_jitte
         blur_probability: See ``crop_augmentation``.
         local_crop_area: See ``multicrop_augmentations``.
         degrade_probability: See ``crop_augmentation``.
+        num_local_crops: See ``multicrop_augmentations``.
 
     Returns:
-        A DataLoader whose batches are lists of ``NUM_GLOBAL_CROPS + NUM_LOCAL_CROPS``
+        A DataLoader whose batches are lists of ``NUM_GLOBAL_CROPS + num_local_crops``
         tensors: global crops of shape [batch_size, 3, 96, 96] first, then local crops of
         shape [batch_size, 3, 48, 48]. The last incomplete batch is dropped, so every batch
         has the same size and Sinkhorn always balances the same number of samples.
     """
     return torch.utils.data.DataLoader(
         UnlabelledImages(parquet_path, multicrop_augmentations(color_jitter, blur_probability, local_crop_area,
-                                                               degrade_probability)),
+                                                               degrade_probability, num_local_crops)),
         batch_size=batch_size,
         shuffle=True,
         drop_last=True,

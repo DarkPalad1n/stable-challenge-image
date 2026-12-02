@@ -102,6 +102,18 @@ def test_local_crop_area_is_configurable_and_leaves_the_global_crops_alone():
     assert larger == [swav_data.GLOBAL_CROP_AREA] * num_global + [(0.14, 0.4)] * swav_data.NUM_LOCAL_CROPS
 
 
+@pytest.mark.parametrize("num_local_crops", [0, 6])
+def test_number_of_local_crops_is_configurable(labelled_parquet, num_local_crops):
+    torch.manual_seed(0)
+    loader = swav_data.make_train_loader(labelled_parquet, batch_size=BATCH_SIZE, seed=0, num_local_crops=num_local_crops)
+    global_shape = (BATCH_SIZE, 3, swav_data.GLOBAL_CROP_SIZE, swav_data.GLOBAL_CROP_SIZE)
+    local_shape = (BATCH_SIZE, 3, swav_data.LOCAL_CROP_SIZE, swav_data.LOCAL_CROP_SIZE)
+    assert [tuple(crop_batch.shape) for crop_batch in next(iter(loader))] == \
+        [global_shape] * swav_data.NUM_GLOBAL_CROPS + [local_shape] * num_local_crops
+    areas = crop_areas(swav_data.multicrop_augmentations(num_local_crops=num_local_crops))
+    assert areas == [swav_data.GLOBAL_CROP_AREA] * swav_data.NUM_GLOBAL_CROPS + [swav_data.LOCAL_CROP_AREA] * num_local_crops
+
+
 def test_larger_local_crops_keep_their_size(labelled_parquet):
     torch.manual_seed(0)
     loader = swav_data.make_train_loader(labelled_parquet, batch_size=BATCH_SIZE, seed=0, local_crop_area=(0.14, 0.4))
