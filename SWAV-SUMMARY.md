@@ -1,4 +1,4 @@
-# SwAV track: summary of all experiments (as of 2026-12-01)
+# SwAV track: summary of all experiments (as of 2026-12-02)
 
 Pascal's SwAV track for the image challenge. This file collects everything done so far in one
 place: setup, how we measure, every ablation, and the leaderboard uploads. `PROGRESS.md` holds the
@@ -15,7 +15,13 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 - **Readout:** averaging the embeddings of each image and of its mirror image raises the local
   challenge score by 1.1 points (SE 0.3) and the shift mean by 0.9 (SE 0.1), with the same weights.
   On the leaderboard it added 2.7 points, more than the 0.3-0.5 we predicted (4.7). Pooling the raw
-  feature maps instead of using the trained final layer is worse by 1-2.5 points.
+  feature maps instead of using the trained final layer is worse by 1-2.5 points. Averaging also
+  over two enlarged centre crops (`--zoom-average`, 4.8) adds another 1.1 points (SE 0.1) clean and
+  0.8 (SE 0.1) on the shift mean: 0.789 and 0.767 with the same weights. Its upload is still pending.
+- **Tried on top of the best configuration without gain (4.9-4.11):** patch-level Sinkhorn targets
+  for the masked views (clean -1.0, shift mean -2.5), a ResNet9 with magnitude-preserving layers
+  instead of BatchNorm (-2.1 and -4.6), and six instead of four local crops (+0.8, SE 0.6, below
+  the +1 we required; shift mean -0.1).
 - **Degradation:** degrading 30% of the training crops (`--degrade-probability 0.3`) gives 0.764
   +/- 0.002 over 5 seeds, +1.3 points (SE 0.5) over the same seeds without it, ahead for every seed;
   `main.py` score also +1.3 (SE 0.4). Under degraded test images it gains +9.3 points (SE 0.3), and
@@ -494,6 +500,101 @@ Difference to the current readout, paired by seed, in points (SE):
   in-domain gained as much (+2.7); why the leaderboard gains more than our clean and shift scores
   is open (one upload).
 
+### 4.8 Zoom readout (`--zoom-average`, 2026-12-01)
+
+Since averaging over the mirror image helped, we also averaged over enlarged views, again on the
+same weights (the three `b128-e800-degrade0.3-mask0.3` seeds, `shift_score.py` on CPU). Training
+crops cover 14-100% of an image and are resized to 96 pixels, so the encoder has seen enlarged image
+parts; at test time it only sees the whole image.
+
+Difference to the mirror-image average (4.7), paired by seed, in points (SE):
+
+| Export (each view also mirrored) | Views | Clean | Shift mean |
+|---|---:|---:|---:|
+| Centre crops of 96 and 80 px, resized to 96 | 4 | +0.3 (0.1) | +0.7 (0.1) |
+| **Centre crops of 96, 80 and 64 px, resized to 96** | 6 | **+1.1 (0.1)** | **+0.8 (0.1)** |
+| Whole image resized to 144 px | 2 | +1.4 (0.3) | -1.4 (0.2) |
+
+- The three-crop version gains for every seed (clean +0.9 to +1.3, shift mean +0.6 to +1.0). Means:
+  clean 0.789, shift mean 0.767; against the plain export +2.1 (SE 0.1) and +1.7 (SE 0.2).
+- Enlarging the whole image to 144 px raises the clean score most but loses under every kind of
+  degradation: the larger feature map seems to weight fine detail more, as the 24 x 24 map did in 4.7.
+- `main.py --zoom-average` exports this encoder (`swav.ZoomFlipAverage`); it already includes the
+  mirror images, so it cannot be combined with `--flip-average`. Training and the default export are
+  unchanged; the export reproduces the study's scores exactly. The crops are enlarged with
+  `F.interpolate(scale_factor=...)`; a fixed output `size` breaks the ONNX export of the adaptive
+  pooling. Cost: the same weights and file size, six passes per image at inference.
+- Leaderboard: the seed-0 file is prepared (`uploads.json`). Prediction, fixed before the upload:
+  0.680-0.690; at least 0.678 supports the zoom readout, below 0.672 argues against it. The upload
+  failed on 2026-12-01 because of an error on the leaderboard side and is still pending.
+
+### 4.9 Patch-level targets for the masked views (`--patch-prototypes`, branch `patch-swav`, 2026-12-01)
+
+The step that 4.6 left open: besides the image-level loss, every hidden position of a masked copy
+predicts the Sinkhorn assignment of the same position in the unmasked global crop. A patch head
+(1x1 convolutions 256-512-128 on the 12 x 12 feature map) and 256 patch prototypes, with their own
+Sinkhorn step, produce these targets; the patch loss is added with weight 1. The default (0 patch
+prototypes) is unchanged byte for byte.
+
+Run `b128-e800-degrade0.3-mask0.3-patch256`, seeds 0-2, paired with `b128-e800-degrade0.3-mask0.3`.
+Prediction, fixed before the run: useful if the challenge score at epoch 800 rises by at least
+1 point and the shift mean loses at most 1 point.
+
+| Measure | `degrade0.3-mask0.3` | `+ patch256` | Difference (SE) |
+|---|---:|---:|---:|
+| Challenge score (clean) | 0.768 | 0.758 | -1.0 (0.4) |
+| In-domain / few-shot | | | -0.7 / -1.4 (0.4) |
+| Mean over the shifts | 0.750 | 0.725 | -2.5 (0.3) |
+
+Every seed (clean -0.3 to -1.7) and every shift loses, most JPEG (-3.6), noise 0.10 and blur
+radius 2 (-3.2 each). The prediction fails on both counts; the patch loss stays out of the recipe.
+Our reading, not tested: the per-position targets reward exactly the local detail that degraded
+images destroy.
+
+### 4.10 Magnitude-preserving ResNet9 (`--backbone resnet9-mp`, branch `mp-resnet9`, 2026-12-01)
+
+A ResNet9 with the same layout, in which BatchNorm is replaced by magnitude-preserving layers (Karras
+et al., 2024, "Analyzing and Improving the Training Dynamics of Diffusion Models"): convolutions with
+zero-mean filters of unit length, normalised again after every step; a leaky ReLU (slope 0.2) scaled
+to keep unit variance; residual sums weighted 0.7 / 0.3 and rescaled. Without BatchNorm, training and
+inference behave the same. The learning rate (5e-4) and the constants are untuned.
+
+Run `b128-e800-degrade0.3-mask0.3-mp`, seeds 0-2, paired with `b128-e800-degrade0.3-mask0.3`, with the
+same prediction as in 4.9:
+
+| Measure | `degrade0.3-mask0.3` | `resnet9-mp` | Difference (SE) |
+|---|---:|---:|---:|
+| Challenge score (clean) | 0.768 | 0.747 | -2.1 (0.1) |
+| In-domain / few-shot | | | -1.4 / -2.7 |
+| Mean over the shifts | 0.750 | 0.704 | -4.6 (0.6) |
+
+Every seed and every shift loses, most noise 0.10 (-6.8) and blur radius 2 (-5.8). The curve stays
+flat at about 0.74-0.75 from epoch 500 on, so longer training would not close the gap. The prediction
+fails; the BatchNorm ResNet9 stays. Untested: whether a tuned learning rate changes this.
+
+### 4.11 Six local crops (`--local-crops`, branch `local-crops`, 2026-12-02)
+
+The SwAV paper uses 2 global and 6 local crops; we used 4. `--local-crops N` sets the number (default
+4, unchanged byte for byte). With masking, the loss has 2 x (number of crops - 1) terms: 18 instead
+of 14. 800 epochs take about 7 instead of 6 hours on an L40S.
+
+Run `b128-e800-degrade0.3-mask0.3-local6`, seeds 0-2, paired with `b128-e800-degrade0.3-mask0.3`, with
+the same prediction as in 4.9:
+
+| Measure | `degrade0.3-mask0.3` | `local6` | Difference (SE) | Per seed |
+|---|---:|---:|---:|---|
+| Challenge score (clean) | 0.768 | 0.776 | +0.8 (0.6) | +1.8 / +0.9 / -0.3 |
+| In-domain / few-shot | | | +1.0 (1.0) / +0.6 (0.7) | |
+| Mean over the shifts | 0.750 | 0.749 | -0.1 (0.6) | +0.6 / -1.2 / +0.2 |
+| JPEG quality 20 | 0.707 | 0.696 | -1.1 (1.1) | |
+
+- The clean gain stays below the required 1 point and is not consistent (seed 2 loses); the shift
+  mean is unchanged. The first condition of the prediction fails, the second holds.
+- Seed 0 shows why one end point misleads: there the gain at epoch 800 is +1.8, but the
+  `degrade0.3-mask0.3` seed drops by 1.1 between epochs 750 and 800; over epochs 550-750 the gain is
+  +0.2 to +0.6. A small real gain of about half a point is plausible but not shown.
+- The recipe keeps 4 local crops: 6 cost about 15-20% more time for no measurable gain.
+
 ## 5. Leaderboard uploads
 
 Only the latest upload counts. All uploads so far come from one participant ID. `uploads.json` holds
@@ -511,6 +612,7 @@ one record per upload (file hash, both local scores, the leaderboard score once 
 | 2026-11-20 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.767 | 0.6397 |
 | 2026-11-21 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.765 | 0.6470 |
 | 2026-11-30 | the same weights, exported with `--flip-average` | 0.779 | 0.777 | **0.6743** |
+| pending | the same weights, exported with `--zoom-average` (4.8) | 0.789 | 0.784 | Upload failed on the leaderboard side; retry pending |
 
 All files passed `test_submission.py` (13.3 MiB; the ResNet18 16.7 MiB). The 2026-11-12 seed was the best of six by local
 score; the 2026-11-13 seed was the first to finish; from 2026-11-16 on we upload seed 0 by rule. The
@@ -580,7 +682,8 @@ proof.
    the group is still open.
 2. **`main.py` defaults:** still batch 128, 200 epochs, no degradation and no masking. To change to
    800 epochs (decision 2026-11-16) and, if the group agrees, `--degrade-probability 0.3` (4.5) and
-   `--mask-ratio 0.3` (4.6), plus `--flip-average` (4.7). Epsilon can stay
+   `--mask-ratio 0.3` (4.6), plus `--zoom-average` (4.8), which replaces `--flip-average` (4.7).
+   Four local crops stay (4.11). Epsilon can stay
    at the paper's 0.05, since 0.03 makes no difference at 800 epochs. Still to do: confirm the recipe
    exactly as handed in (defaults, so no loader workers) once with seeds 0-5 on Hydra.
 3. **Retrain budget:** unknown; treated as no constraint for now (decision 2026-11-12). 800 epochs take
@@ -603,9 +706,9 @@ proof.
 7. **Robustness:** shift score and degradation are done and merged into `main` (4.5). Open: whether
    other strengths or kinds of degradation help further.
 8. **Readout:** `--flip-average` helps locally and on the leaderboard (+2.7 with the same weights,
-   4.7), so it belongs in the `main.py` defaults with the rest of the recipe.
-9. **Masked views (branch `masking`):** done for ratio 0.3 (4.6). Open: the control with two unmasked
-   extra copies, other ratios, the patch-level Sinkhorn targets, and merging the branch into `main`.
+   4.7); `--zoom-average` adds about one more local point (4.8). Its leaderboard score is pending.
+9. **Masked views (branch `masking`):** done for ratio 0.3 (4.6); the patch-level Sinkhorn targets
+   hurt (4.9). Open: the control with two unmasked extra copies and other ratios.
 10. **Step-matched batch control:** open. Batch 32 for 200 epochs makes as many optimiser steps as
    batch 128 for 800.
 
