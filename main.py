@@ -2,11 +2,14 @@
 
     uv run main.py --data data/train.parquet --output runs/swav-s0 [--seed 0] ...
 
-Without further options this trains the configuration we hand in: batch 128 for 200 epochs.
-On a Titan RTX (24 GB) one such run took 2.7 to 4.7 hours. Batch 128 needs more than 11 GB
-of GPU memory; it ran out of memory on an RTX 2080 Ti. Those runs loaded the data with
---num-workers 4. The default is 0, which runs everywhere but is slower and draws other
-augmentations, so a run with the defaults is the same recipe but not the same run.
+Without further options this trains the configuration we hand in: a ResNet9, batch 128 for 800
+epochs; 30% of the crops degraded, three extra crops that are always degraded, and masked copies
+of the global crops (30% of the patches hidden); the export averages over enlarged centre crops
+and their mirror images. SWAV-SUMMARY.md (sections 4.5-4.12) gives the measurements behind each
+choice. On an L40S one such run took 10 to 11.3 hours; a Titan RTX (24 GB) is about twice as slow.
+Batch 128 needs more than 11 GB of GPU memory; it ran out of memory on an RTX 2080 Ti. Those runs
+loaded the data with --num-workers 4. The default is 0, which runs everywhere but is slower and
+draws other augmentations, so a run with the defaults is the same recipe but not the same run.
 
 Writes into --output, which must not exist yet:
 
@@ -58,14 +61,15 @@ def parse_arguments(argv=None):
     parser.add_argument("--flip-average", action="store_true",
                         help="export an encoder that averages the embeddings of each image and of the image "
                              "mirrored left-right (swav.FlipAverage); training is unchanged")
-    parser.add_argument("--zoom-average", action="store_true",
+    parser.add_argument("--zoom-average", action=argparse.BooleanOptionalAction, default=True,
                         help="export an encoder that averages the embeddings of six views: centre crops of "
                              f"{', '.join(map(str, swav.ZOOM_CROP_SIZES))} px, each enlarged to {swav.IMAGE_SIZE} px, "
                              "and their mirror images (swav.ZoomFlipAverage); training is unchanged. "
-                             "Includes the mirror images, so not together with --flip-average")
+                             "Includes the mirror images, so --flip-average needs --no-zoom-average; "
+                             "--no-zoom-average alone exports the plain backbone")
 
     training = parser.add_argument_group("training")
-    training.add_argument("--epochs", type=int, default=200)
+    training.add_argument("--epochs", type=int, default=800)
     training.add_argument("--batch-size", type=int, default=128)
     training.add_argument("--learning-rate", type=float, default=5e-4)
     training.add_argument("--weight-decay", type=float, default=0.05)
@@ -82,7 +86,7 @@ def parse_arguments(argv=None):
                               help="colour jitter strength; the SwAV paper uses 0.8 0.8 0.8 0.2")
     augmentation.add_argument("--blur-probability", type=float, default=0.0,
                               help="chance that a crop is Gaussian-blurred; the SwAV paper uses 0.5")
-    augmentation.add_argument("--degrade-probability", type=float, default=0.0,
+    augmentation.add_argument("--degrade-probability", type=float, default=0.3,
                               help="chance that a crop is degraded by Gaussian noise, blur or a lower "
                                    "resolution (one of them, random strength; see swav_data.Degrade); 0 = off")
     augmentation.add_argument("--local-crop-area", type=float, nargs=2, default=list(swav_data.LOCAL_CROP_AREA),
@@ -92,7 +96,7 @@ def parse_arguments(argv=None):
     augmentation.add_argument("--local-crops", type=int, default=swav_data.NUM_LOCAL_CROPS,
                               help=f"number of local crops per image, besides the {swav_data.NUM_GLOBAL_CROPS} global "
                                    "crops; the SwAV paper's best runs use 6")
-    augmentation.add_argument("--degraded-crops", type=int, default=0,
+    augmentation.add_argument("--degraded-crops", type=int, default=3,
                               help=f"number of extra {swav_data.GLOBAL_CROP_SIZE} px crops per image that are always "
                                    "degraded (swav_data.Degrade); like the local crops they only predict the "
                                    "targets of the global crops; 0 = off")
@@ -113,7 +117,7 @@ def parse_arguments(argv=None):
                                     "0 = no queue, otherwise a multiple of --batch-size")
     swav_settings.add_argument("--queue-start-epoch", type=int, default=2,
                                help="epoch in which the queue starts filling; it is used once full")
-    swav_settings.add_argument("--mask-ratio", type=float, default=0.0,
+    swav_settings.add_argument("--mask-ratio", type=float, default=0.3,
                                help="if above 0, every global crop also gets a copy in which this share of its "
                                     f"{swav.MASK_PATCH_SIZE}x{swav.MASK_PATCH_SIZE}-pixel patches is hidden; the "
                                     "copies predict the global crops' targets like the local crops do. 0 = off")
@@ -201,7 +205,8 @@ def main(argv=None):
     if args.patch_prototypes > 0 and (args.mask_ratio == 0 or args.backbone != "resnet9"):
         raise ValueError("--patch-prototypes needs --mask-ratio above 0 and the resnet9 backbone")
     if args.flip_average and args.zoom_average:
-        raise ValueError("--zoom-average already averages over the mirror images; drop --flip-average")
+        raise ValueError("--zoom-average already averages over the mirror images; add --no-zoom-average "
+                         "to use --flip-average")
     args.output.mkdir(parents=True, exist_ok=False)
     device = training.resolve_device(args.device)
     training.seed_everything(args.seed)

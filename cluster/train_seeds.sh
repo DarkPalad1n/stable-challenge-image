@@ -9,8 +9,10 @@
 # NAME labels the configuration; the options are passed to main.py and override the ones set below.
 # Outputs: runs/hydra-NAME-s{0..5}/ and slurm-swav-JOBID_SEED.log
 #
-# The resources below fit main.py's defaults (batch 128, 200 epochs: 2.7-4.7 hours per seed). Change
-# them on the command line, before the script name:
+# The resources below fit 200 epochs at batch 128 (2.7-4.7 hours per seed on a Titan RTX). main.py's
+# defaults (800 epochs, degraded crops, masked views) took 10-11.3 hours per seed on an L40S and need
+# about twice that on a Titan RTX, so pass a faster GPU or a longer --time. Change the resources on the
+# command line, before the script name:
 #   --gres=gpu:geforce_gtx_2080_ti:1   11 GB, enough for batch 32 but not for batch 128
 #   --gres=gpu:nvidia_l40s:1           for batch 256
 #   --time=30:00:00                    for 800 epochs
