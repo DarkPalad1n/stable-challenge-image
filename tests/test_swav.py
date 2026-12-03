@@ -113,6 +113,35 @@ def test_masked_crops_get_their_own_pass_before_the_unmasked_global_crops(backbo
     torch.testing.assert_close(passes[2], torch.cat(crops[:NUM_GLOBAL_CROPS]))
 
 
+@pytest.mark.parametrize("backbone", swav.BACKBONES)
+def test_degraded_crops_get_their_own_pass_between_the_masked_and_the_global_crops(backbone):
+    # The exported BatchNorm statistics come from the last pass, so it must not hold the degraded crops.
+    model = swav.SwAVModel(NUM_PROTOTYPES, backbone)
+    passes = []
+    model.backbone.register_forward_hook(lambda module, inputs, output: passes.append(inputs[0]))
+    crops = random_crops()
+    generator = torch.Generator().manual_seed(1)
+    degraded = [torch.randn(crops[0].shape[0], 3, 96, 96, generator=generator) for _ in range(3)]
+    masked = [swav.mask_patches(crop, 0.5, torch.Generator().manual_seed(0)) for crop in crops[:NUM_GLOBAL_CROPS]]
+    model(crops + degraded + masked, num_masked=len(masked), num_degraded=len(degraded))
+    assert [batch.shape[-1] for batch in passes] == [48, 96, 96, 96]
+    torch.testing.assert_close(passes[1], torch.cat(masked))
+    torch.testing.assert_close(passes[2], torch.cat(degraded))
+    torch.testing.assert_close(passes[3], torch.cat(crops[:NUM_GLOBAL_CROPS]))
+
+
+def test_degraded_crops_get_scores_in_input_order():
+    model = swav.SwAVModel(NUM_PROTOTYPES).eval()
+    crops = random_crops()
+    generator = torch.Generator().manual_seed(1)
+    degraded = [torch.randn(crops[0].shape[0], 3, 96, 96, generator=generator) for _ in range(2)]
+    _, scores = model(crops + degraded, num_degraded=len(degraded))
+    _, scores_in_one_pass = model(crops + degraded)
+    assert len(scores) == len(crops) + len(degraded)
+    for separate, together in zip(scores, scores_in_one_pass):  # eval mode: no batch statistics
+        torch.testing.assert_close(separate, together)
+
+
 def test_masked_crops_get_scores_in_input_order():
     model = swav.SwAVModel(NUM_PROTOTYPES).eval()
     crops = random_crops()

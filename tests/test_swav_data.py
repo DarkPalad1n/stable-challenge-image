@@ -114,6 +114,34 @@ def test_number_of_local_crops_is_configurable(labelled_parquet, num_local_crops
     assert areas == [swav_data.GLOBAL_CROP_AREA] * swav_data.NUM_GLOBAL_CROPS + [swav_data.LOCAL_CROP_AREA] * num_local_crops
 
 
+def degrade_probabilities(pipelines):
+    """The probability of the Degrade step in each pipeline, or None if it has none."""
+    return [next((step.p for step in pipeline.args if isinstance(step, swav_data.Degrade)), None)
+            for pipeline in pipelines]
+
+
+def test_degraded_crops_come_last_at_the_global_size(labelled_parquet):
+    torch.manual_seed(0)
+    loader = swav_data.make_train_loader(labelled_parquet, batch_size=BATCH_SIZE, seed=0, num_degraded_crops=3)
+    global_shape = (BATCH_SIZE, 3, swav_data.GLOBAL_CROP_SIZE, swav_data.GLOBAL_CROP_SIZE)
+    local_shape = (BATCH_SIZE, 3, swav_data.LOCAL_CROP_SIZE, swav_data.LOCAL_CROP_SIZE)
+    assert [tuple(crop_batch.shape) for crop_batch in next(iter(loader))] == \
+        [global_shape] * swav_data.NUM_GLOBAL_CROPS + [local_shape] * swav_data.NUM_LOCAL_CROPS + [global_shape] * 3
+    areas = crop_areas(swav_data.multicrop_augmentations(num_degraded_crops=3))
+    assert areas[-3:] == [swav_data.GLOBAL_CROP_AREA] * 3
+
+
+@pytest.mark.parametrize("degrade_probability", [0.0, 0.3])
+def test_degraded_crops_are_always_degraded_and_leave_the_other_crops_alone(degrade_probability):
+    num_other = swav_data.NUM_GLOBAL_CROPS + swav_data.NUM_LOCAL_CROPS
+    other = None if degrade_probability == 0 else degrade_probability
+    probabilities = degrade_probabilities(swav_data.multicrop_augmentations(
+        degrade_probability=degrade_probability, num_degraded_crops=2))
+    assert probabilities == [other] * num_other + [1.0] * 2
+    assert degrade_probabilities(swav_data.multicrop_augmentations(degrade_probability=degrade_probability)) == \
+        [other] * num_other
+
+
 def test_larger_local_crops_keep_their_size(labelled_parquet):
     torch.manual_seed(0)
     loader = swav_data.make_train_loader(labelled_parquet, batch_size=BATCH_SIZE, seed=0, local_crop_area=(0.14, 0.4))

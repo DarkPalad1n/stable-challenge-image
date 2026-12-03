@@ -276,19 +276,21 @@ class SwAVModel(nn.Module):
         projections = self.patch_projector(feature_maps).flatten(2).transpose(1, 2)
         return self.patch_prototypes(F.normalize(projections, dim=2))
 
-    def embed_crops(self, crops, num_masked=0, map_indices=()):
+    def embed_crops(self, crops, num_masked=0, map_indices=(), num_degraded=0):
         """Embed all crops with the backbone, one backbone pass per crop resolution.
 
         The smallest resolution goes first. The backbones' BatchNorm layers use
         ``momentum=0.9``, so their running statistics, which the exported model uses,
         come almost entirely from the last pass. Ending on the global crops keeps those
-        statistics at the 96-pixel resolution the evaluator uses. Masked crops get a pass
-        of their own before the unmasked crops of their resolution, so the exported
-        statistics never come from masked images.
+        statistics at the 96-pixel resolution the evaluator uses. Masked crops, and then
+        degraded crops, get a pass of their own before the other crops of their resolution,
+        so the exported statistics never come from masked or always-degraded images.
 
         Args:
             crops: List of crop batches, each of shape [batch_size, 3, size, size].
             num_masked: How many trailing entries of ``crops`` are masked (``mask_patches``).
+            num_degraded: How many entries directly before the masked ones are degraded crops
+                (``swav_data.multicrop_augmentations``).
             map_indices: Indices of the crops whose last feature map is wanted (ResNet9 only).
                 Passes that hold one of them run ``backbone_with_map``, which gives the same
                 embeddings, so the passes and their order stay the same.
@@ -297,8 +299,12 @@ class SwAVModel(nn.Module):
             Tensor of shape [num_crops * batch_size, backbone output size], in the order of ``crops``,
             and a dict from each index of ``map_indices`` to that crop's feature map.
         """
-        def pass_key(index):  # sorts by resolution, and masked crops before unmasked ones
-            return crops[index].shape[-1], index < len(crops) - num_masked
+        first_masked = len(crops) - num_masked
+        first_degraded = first_masked - num_degraded
+
+        def pass_key(index):  # sorts by resolution, then masked, degraded and the other crops
+            group = 0 if index >= first_masked else 1 if index >= first_degraded else 2
+            return crops[index].shape[-1], group
 
         embeddings_per_crop = [None] * len(crops)
         feature_maps = {}
@@ -316,7 +322,7 @@ class SwAVModel(nn.Module):
                 embeddings_per_crop[index] = crop_embeddings
         return torch.cat(embeddings_per_crop), feature_maps
 
-    def forward(self, crops, num_masked=0, num_global=0):
+    def forward(self, crops, num_masked=0, num_global=0, num_degraded=0):
         """Project every crop onto the unit sphere and score it against every prototype.
 
         All crops go through the projector together, so its BatchNorm sees global and
@@ -329,6 +335,7 @@ class SwAVModel(nn.Module):
             num_global: If above 0 (needs the patch head), also return patch scores for the first
                 ``num_global`` crops and for the masked crops; the i-th masked crop must be the
                 masked copy of the i-th crop.
+            num_degraded: See ``embed_crops``.
 
         Returns:
             Two lists with one entry per crop, in the order of ``crops``:
@@ -342,7 +349,7 @@ class SwAVModel(nn.Module):
         map_indices = ()
         if num_global > 0:
             map_indices = tuple(range(num_global)) + tuple(range(len(crops) - num_masked, len(crops)))
-        embeddings, feature_maps = self.embed_crops(crops, num_masked, map_indices)
+        embeddings, feature_maps = self.embed_crops(crops, num_masked, map_indices, num_degraded)
         projections = F.normalize(self.projector(embeddings), dim=1)
         crop_scores = self.prototypes(projections)
         outputs = list(projections.split(batch_size)), list(crop_scores.split(batch_size))
@@ -440,8 +447,9 @@ def swav_loss(crop_scores, num_global_crops, epsilon, num_iterations, temperatur
     Targets come from the global crops only; the paper found that targets from small crops
     hurt transfer. Each target is predicted by every other crop of the same image, global
     or local. With 2 global and 4 local crops this gives 2 x 5 = 10 cross-entropy terms,
-    and the loss is their mean. Masked copies of the global crops (``mask_patches``),
-    appended after the local crops, are further predictors: with two of them, 2 x 7 = 14 terms.
+    and the loss is their mean. Degraded crops and masked copies of the global crops
+    (``mask_patches``), appended after the local crops, are further predictors: with two
+    masked copies, 2 x 7 = 14 terms.
 
     Args:
         crop_scores: Scores per crop as returned by ``SwAVModel.forward``, global crops first.

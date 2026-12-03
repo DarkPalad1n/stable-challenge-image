@@ -92,6 +92,10 @@ def parse_arguments(argv=None):
     augmentation.add_argument("--local-crops", type=int, default=swav_data.NUM_LOCAL_CROPS,
                               help=f"number of local crops per image, besides the {swav_data.NUM_GLOBAL_CROPS} global "
                                    "crops; the SwAV paper's best runs use 6")
+    augmentation.add_argument("--degraded-crops", type=int, default=0,
+                              help=f"number of extra {swav_data.GLOBAL_CROP_SIZE} px crops per image that are always "
+                                   "degraded (swav_data.Degrade); like the local crops they only predict the "
+                                   "targets of the global crops; 0 = off")
 
     swav_settings = parser.add_argument_group("SwAV")
     swav_settings.add_argument("--backbone", choices=swav.BACKBONES, default="resnet9",
@@ -186,6 +190,8 @@ def main(argv=None):
         raise ValueError(f"--local-crop-area {smallest_area} {largest_area} must satisfy 0 < MIN <= MAX <= 1")
     if args.local_crops < 0:
         raise ValueError(f"--local-crops {args.local_crops} must be at least 0")
+    if args.degraded_crops < 0:
+        raise ValueError(f"--degraded-crops {args.degraded_crops} must be at least 0")
     if not 0 <= args.degrade_probability <= 1:
         raise ValueError(f"--degrade-probability {args.degrade_probability} must lie in [0, 1]")
     if not 0 <= args.mask_ratio < 1:
@@ -205,7 +211,7 @@ def main(argv=None):
 
     loader = swav_data.make_train_loader(args.data, args.batch_size, args.seed, args.num_workers,
                                          args.color_jitter, args.blur_probability, args.local_crop_area,
-                                         args.degrade_probability, args.local_crops)
+                                         args.degrade_probability, args.local_crops, args.degraded_crops)
     if len(loader) == 0:
         raise ValueError(f"--batch-size {args.batch_size} is larger than the training set")
     model = swav.SwAVModel(args.prototypes, args.backbone, args.patch_prototypes).to(device)
@@ -231,6 +237,7 @@ def main(argv=None):
             mask_generator=mask_generator,
             patch_loss_function=patch_loss_function,
             patch_weight=args.patch_weight,
+            num_degraded=args.degraded_crops,
         )
         record = {"epoch": epoch, "loss": round(mean_loss, 4), "train_seconds": round(time.time() - epoch_start, 1)}
         if is_evaluation_epoch(epoch, args):

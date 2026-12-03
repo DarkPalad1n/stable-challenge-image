@@ -73,7 +73,8 @@ def make_scheduler(optimizer, schedule, warmup_steps, total_steps):
 
 
 def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prototypes, queue=None, scheduler=None,
-                    mask_ratio=0.0, mask_generator=None, patch_loss_function=None, patch_weight=1.0):
+                    mask_ratio=0.0, mask_generator=None, patch_loss_function=None, patch_weight=1.0,
+                    num_degraded=0):
     """Run one pass over the training data and return the mean loss.
 
     Args:
@@ -101,6 +102,8 @@ def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prot
             above 0 and a model with patch prototypes. Its value, times ``patch_weight``, is
             added to the SwAV loss. The patch prototypes are frozen like the prototypes.
         patch_weight: Weight of the patch loss.
+        num_degraded: Number of degraded crops at the end of each loader batch
+            (``swav_data.make_train_loader``); the model embeds them in a pass of their own.
     """
     model.train()
     total_loss = 0.0
@@ -119,9 +122,10 @@ def train_one_epoch(model, loader, optimizer, loss_function, device, freeze_prot
                 masked = list(masked)
             crops, num_masked = crops + masked, len(masked)
         if patch_loss_function is None:
-            crop_projections, crop_scores = model(crops, num_masked)
+            crop_projections, crop_scores = model(crops, num_masked, num_degraded=num_degraded)
         else:
-            crop_projections, crop_scores, patch_scores = model(crops, num_masked, swav_data.NUM_GLOBAL_CROPS)
+            crop_projections, crop_scores, patch_scores = model(crops, num_masked, swav_data.NUM_GLOBAL_CROPS,
+                                                                num_degraded)
         queue_scores = None
         if queue is not None:
             if queue.is_full:
