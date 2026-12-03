@@ -1,4 +1,4 @@
-# SwAV track: summary of all experiments (as of 2026-12-02)
+# SwAV track: summary of all experiments (as of 2026-12-03)
 
 Pascal's SwAV track for the image challenge. This file collects everything done so far in one
 place: setup, how we measure, every ablation, and the leaderboard uploads. `PROGRESS.md` holds the
@@ -6,7 +6,13 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 
 ## Short version
 
-- **Best measured configuration: batch 128, constant learning rate, 800 epochs, degraded training
+- **Best configuration, now the `main.py` defaults (2026-12-03):** the configuration of the next
+  point plus three extra crops per image that are always degraded (`--degraded-crops 3`, 4.12),
+  exported with `--zoom-average` (4.8). Against `degrade0.3-mask0.3`, paired over seeds 0-2: clean
+  challenge score +1.6 (SE 0.2; 0.784), shift mean +1.3 (SE 0.4; 0.763); every seed gains on clean
+  images, and every shift gains. Seed 0 with the zoom export: 0.802 clean, 0.778 shift mean. Its
+  upload is pending. 800 epochs take 10-11 hours on an L40S.
+- **Previous best configuration: batch 128, constant learning rate, 800 epochs, degraded training
   crops and masked views (`--degrade-probability 0.3 --mask-ratio 0.3`).** Local challenge score
   0.768 over seeds 0-2. Against degradation alone it is about equal on clean images (+0.3, SE 0.1;
   `main.py` score -0.2) and more robust: +1.9 points (SE 0.4) on the shift mean and +3.1 under JPEG
@@ -595,6 +601,58 @@ the same prediction as in 4.9:
   +0.2 to +0.6. A small real gain of about half a point is plausible but not shown.
 - The recipe keeps 4 local crops: 6 cost about 15-20% more time for no measurable gain.
 
+### 4.12 Extra degraded crops (`--degraded-crops`, branch `degraded-views`, 2026-12-02 to 2026-12-03)
+
+With `--degrade-probability 0.3` each crop is degraded at random, so for many images the targets of
+the clean global crops are predicted by clean crops only. `--degraded-crops N` adds N crops per image
+that are drawn like the global crops (96 pixels, 14-100% of the image) and are then always degraded
+by noise, blur or a lower resolution (`Degrade` with probability 1). Like the local crops and the
+masked copies they only predict the targets of the global crops; they produce no targets. With three
+of them and the masked copies the loss has 2 x 10 = 20 terms. They get a backbone pass of their own
+before the global crops, so the exported BatchNorm statistics still come from the global crops only.
+The default (0) is unchanged byte for byte.
+
+Run `b128-e800-degrade0.3-mask0.3-dview3`, seeds 0-2, paired with `b128-e800-degrade0.3-mask0.3`.
+Since the change targets robustness, the prediction, fixed before the run, turns the earlier rule
+around: useful if the shift mean at epoch 800 rises by at least 1 point and the challenge score
+loses at most 1 point. Slurm was down when the run finished, so the models were scored on a laptop
+CPU with the same scripts (which give the same scores as the cluster, 4.5 and 7).
+
+| Measure | `degrade0.3-mask0.3` | `+ dview3` | Difference (SE) | Per seed |
+|---|---:|---:|---:|---|
+| **Mean over the shifts** | 0.750 | **0.763** | **+1.3 (0.4)** | +1.7 / +0.6 / +1.6 |
+| **Challenge score (clean)** | 0.768 | **0.784** | **+1.6 (0.2)** | +1.8 / +1.8 / +1.2 |
+| In-domain / few-shot | 0.771 / 0.765 | 0.790 / 0.777 | +1.9 (0.4) / +1.3 (0.1) | |
+| EuroSAT in-domain / few-shot | 0.899 / 0.882 | 0.905 / 0.898 | +0.7 (0.5) / +1.6 (0.2) | |
+| Galaxy10 in-domain / few-shot | 0.593 / 0.586 | 0.637 / 0.601 | +4.4 (1.9) / +1.5 (0.6) | |
+| Imagenette in-domain / few-shot | 0.822 / 0.826 | 0.829 / 0.833 | +0.6 (1.3) / +0.7 (0.2) | |
+| Noise 0.05 / 0.10 | 0.763 / 0.743 | 0.771 / 0.750 | +0.8 (0.2) / +0.7 (0.3) | |
+| Blur radius 1 / 2 | 0.767 / 0.754 | 0.778 / 0.770 | +1.2 (0.5) / +1.7 (0.7) | |
+| Downsampled to 48 / 32 px | 0.766 / 0.749 | 0.778 / 0.769 | +1.2 (0.7) / +2.0 (0.4) | |
+| JPEG quality 20 (in no training) | 0.707 | 0.722 | +1.5 (0.1) | |
+
+- The prediction holds: the shift mean rises by 1.3 points, and the challenge score rises instead
+  of falling, by 1.6 points for the mean and at least 1.2 for every seed. Every shift gains, among
+  them JPEG compression, which training never applies. The challenge score would also pass the rule
+  of 4.9-4.11 (at least +1).
+- Galaxy10, the weakest domain, gains most (+4.4 in-domain, +1.5 few-shot).
+- Training curve (challenge score, mean of seeds 0-2): 0.762 at epoch 300, 0.774-0.784 from epoch 600
+  on, highest at 800, so the end point is no outlier. For seed 0, the only seed whose
+  `degrade0.3-mask0.3` curve we have at hand, the gain averages +0.8 over epochs 600-800.
+- Cost: an epoch takes 45-49 seconds on an L40S instead of about 26; 800 epochs take 10-11.3 hours.
+  Per unit of compute the run is not faster: at epoch 400, about the compute of 800 epochs of
+  `degrade0.3-mask0.3`, it scores 0.766 against 0.768. The gain comes with the longer training.
+- Open: whether it comes from the degradation or only from three more views per image. A control
+  with three clean extra crops would tell; it was not run. Training longer alone did not help before
+  (800 and 1600 epochs, section 4.2).
+- With the zoom export (4.8), seed 0 scores 0.802 clean and 0.778 on the shift mean, against 0.789
+  and 0.763 for `degrade0.3-mask0.3` seed 0 with the same export; `main.py` score 0.804. This file
+  is our next upload. Prediction, fixed before the upload: 0.685-0.700; below 0.675 would argue
+  against the run.
+- This is the recipe we hand in: the `main.py` defaults are now 800 epochs, `--degrade-probability
+  0.3`, `--mask-ratio 0.3`, `--degraded-crops 3` and the zoom export (`--no-zoom-average` turns it
+  off).
+
 ## 5. Leaderboard uploads
 
 Only the latest upload counts. All uploads so far come from one participant ID. `uploads.json` holds
@@ -680,12 +738,11 @@ proof.
    upload scored 0.6173, below the 1600-epoch ResNet9 upload (0.6233), so the leaderboard gives no
    reason to switch. The group's DINO track describes the same layout; sharing the exact code with
    the group is still open.
-2. **`main.py` defaults:** still batch 128, 200 epochs, no degradation and no masking. To change to
-   800 epochs (decision 2026-11-16) and, if the group agrees, `--degrade-probability 0.3` (4.5) and
-   `--mask-ratio 0.3` (4.6), plus `--zoom-average` (4.8), which replaces `--flip-average` (4.7).
-   Four local crops stay (4.11). Epsilon can stay
-   at the paper's 0.05, since 0.03 makes no difference at 800 epochs. Still to do: confirm the recipe
-   exactly as handed in (defaults, so no loader workers) once with seeds 0-5 on Hydra.
+2. **`main.py` defaults:** done (2026-12-03). Batch 128, 800 epochs, `--degrade-probability 0.3`
+   (4.5), `--mask-ratio 0.3` (4.6), `--degraded-crops 3` (4.12) and the zoom export (4.8), which
+   replaces `--flip-average` (4.7). Four local crops stay (4.11); epsilon stays at the paper's 0.05,
+   since 0.03 makes no difference at 800 epochs. Not done: a run of the defaults exactly as handed in
+   (no loader workers); the measured runs used `--num-workers 4`.
 3. **Retrain budget:** unknown; treated as no constraint for now (decision 2026-11-12). 800 epochs take
    about 4.5 hours on an L40 or RTX A6000 and 8.5-9 hours on a Titan RTX. If the budget turns out to
    be tight, epsilon 0.03 reaches the same level in fewer epochs (0.746 at epoch 550). Masking makes
@@ -703,8 +760,9 @@ proof.
    the masked views take back part of the in-domain gain (-1.7, SE 0.9).
 6. **Group:** one shared encoder, one scorer and one `main.py`; agree on the final model and on who
    uploads, since only the latest upload counts. The best model must be uploaded again last.
-7. **Robustness:** shift score and degradation are done and merged into `main` (4.5). Open: whether
-   other strengths or kinds of degradation help further.
+7. **Robustness:** shift score and degradation are done and merged into `main` (4.5); extra crops
+   that are always degraded help further (4.12). Open: the control with clean extra crops, and
+   whether other strengths or kinds of degradation help.
 8. **Readout:** `--flip-average` helps locally and on the leaderboard (+2.7 with the same weights,
    4.7); `--zoom-average` adds about one more local point (4.8). Its leaderboard score is pending.
 9. **Masked views (branch `masking`):** done for ratio 0.3 (4.6); the patch-level Sinkhorn targets
