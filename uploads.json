@@ -86,7 +86,7 @@
     "sha256": "c791bf5bf31faf4d2df57b698542fa81d54146d5817421b2695d5383fda9ac24",
     "challenge_score": 0.8017,
     "main_score": 0.804,
-    "leaderboard_score": null,
+    "leaderboard_score": 0.7187,
     "note": "three extra always-degraded crops (--degraded-crops 3) + degradation 0.3 + masked views 0.3, seed 0 by rule, export --zoom-average; predicted 0.685-0.700, below 0.675 argues against"
   }
 ]

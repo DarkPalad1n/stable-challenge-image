@@ -11,13 +11,14 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
   exported with `--zoom-average` (4.8). Against `degrade0.3-mask0.3`, paired over seeds 0-2: clean
   challenge score +1.6 (SE 0.2; 0.784), shift mean +1.3 (SE 0.4; 0.763); every seed gains on clean
   images, and every shift gains. Seed 0 with the zoom export: 0.802 clean, 0.778 shift mean;
-  uploaded on 2026-12-04, leaderboard score pending. 800 epochs take 10-11 hours on an L40S.
+  its upload scored **0.7187**, our best leaderboard score, 4.4 points above the previous best and
+  above the predicted 0.685-0.700. 800 epochs take 10-11 hours on an L40S.
 - **Previous best configuration: batch 128, constant learning rate, 800 epochs, degraded training
   crops and masked views (`--degrade-probability 0.3 --mask-ratio 0.3`).** Local challenge score
   0.768 over seeds 0-2. Against degradation alone it is about equal on clean images (+0.3, SE 0.1;
   `main.py` score -0.2) and more robust: +1.9 points (SE 0.4) on the shift mean and +3.1 under JPEG
   compression (4.6). Its upload scored 0.647. Exported with the mirror-image average
-  (`--flip-average`, 4.7), the same weights scored **0.6743**, our best leaderboard score.
+  (`--flip-average`, 4.7), the same weights scored 0.6743.
 - **Readout:** averaging the embeddings of each image and of its mirror image raises the local
   challenge score by 1.1 points (SE 0.3) and the shift mean by 0.9 (SE 0.1), with the same weights.
   On the leaderboard it added 2.7 points, more than the 0.3-0.5 we predicted (4.7). Pooling the raw
@@ -55,13 +56,13 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
 - **Sinkhorn epsilon:** sharper targets learn faster. At 200 epochs epsilon 0.01-0.03 beats the
   paper's 0.05 by about 3 points (about 7 SE); at 800 epochs the difference is gone (+0.3). Epsilon
   0.1 collapses (0.270, below the untrained encoder), as the SwAV paper warns.
-- **Proxy check:** eight scored uploads. Pearson with the leaderboard 0.879 for the challenge score and
-  0.911 for the `main.py` score (Spearman 0.95 and 0.87); before the degradation upload both were
+- **Proxy check:** nine scored uploads. Pearson with the leaderboard 0.845 for the challenge score and
+  0.883 for the `main.py` score (Spearman 0.97 and 0.91); before the degradation upload both were
   above 0.95. Over the five trained models of 800 epochs or more, the shift mean correlates with the
-  leaderboard much better than the clean score (Pearson 0.96 against 0.71); with the flip-averaged
-  export as a sixth point both are about equal (0.90 and 0.91). Both proxies underestimated the
-  last three uploads. The leaderboard compresses differences: one local point is worth about half a
-  leaderboard point.
+  leaderboard much better than the clean score (Pearson 0.96 against 0.71); with the two later
+  uploads, whose readouts raised the clean score more, the clean score correlates better (0.97
+  against 0.86 over seven). Both proxies underestimated the last four uploads, each by 2-3 points or
+  more. One local point is worth about 0.4-0.75 leaderboard points, depending on the uploads used.
 - **What hurts:** stronger colour jitter (-2.3), blur (-1.4), learning rate 1e-3 instead of 5e-4
   (-2.2), a feature queue (-3.6, laptop phase), cosine decay instead of a constant rate (-1.4); larger
   local crops for Galaxy10 few-shot (-3.9).
@@ -651,7 +652,10 @@ CPU with the same scripts (which give the same scores as the cluster, 4.5 and 7)
 - With the zoom export (4.8), seed 0 scores 0.802 clean and 0.778 on the shift mean, against 0.789
   and 0.763 for `degrade0.3-mask0.3` seed 0 with the same export; `main.py` score 0.804. We uploaded
   this file on 2026-12-04. Prediction, fixed before the upload: 0.685-0.700; below 0.675 would argue
-  against the run. Its leaderboard score is pending.
+  against the run. It scored **0.7187**, 4.4 points above the previous best (0.6743) and 1.9 points
+  above the top of the predicted range: the prediction held in direction but underestimated the
+  size again, as for the readout in 4.7. The gain mixes the new weights with the zoom export
+  (about +1.1 locally, 4.8); the leaderboard cannot separate them.
 - This is the recipe we hand in: the `main.py` defaults are now 800 epochs, `--degrade-probability
   0.3`, `--mask-ratio 0.3`, `--degraded-crops 3` and the zoom export (`--no-zoom-average` turns it
   off).
@@ -673,7 +677,7 @@ one record per upload (file hash, both local scores, the leaderboard score once 
 | 2026-11-20 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.767 | 0.6397 |
 | 2026-11-21 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.765 | 0.6470 |
 | 2026-11-30 | the same weights, exported with `--flip-average` | 0.779 | 0.777 | **0.6743** |
-| 2026-12-04 | `b128-e800-degrade0.3-mask0.3-dview3`, seed 0, exported with `--zoom-average` (4.8, 4.12) | 0.802 | 0.804 | Pending |
+| 2026-12-04 | `b128-e800-degrade0.3-mask0.3-dview3`, seed 0, exported with `--zoom-average` (4.8, 4.12) | 0.802 | 0.804 | **0.7187** |
 
 All files passed `test_submission.py` (13.3 MiB; the ResNet18 16.7 MiB). The 2026-11-12 seed was the best of six by local
 score; the 2026-11-13 seed was the first to finish; from 2026-11-16 on we upload seed 0 by rule. The
@@ -692,6 +696,8 @@ Correlation over the scored uploads (`proxy_validation.py report`; slopes from a
 | `main.py` score | 7 | 0.950 | 0.811 | 0.55 |
 | Challenge score | 8 | 0.879 | 0.952 | 0.55 |
 | `main.py` score | 8 | 0.911 | 0.874 | 0.62 |
+| Challenge score | 9 | 0.845 | 0.967 | 0.67 |
+| `main.py` score | 9 | 0.883 | 0.912 | 0.75 |
 
 The shift mean (4.5) was measured for the uploads trained for 800 epochs or more:
 
@@ -703,14 +709,16 @@ The shift mean (4.5) was measured for the uploads trained for 800 epochs or more
 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.733 | 0.6397 |
 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.747 | 0.6470 |
 | the same, exported with `--flip-average` | 0.779 | 0.757 | 0.6743 |
+| `b128-e800-degrade0.3-mask0.3-dview3`, seed 0, exported with `--zoom-average` | 0.802 | 0.778 | 0.7187 |
 
 Over the first five, the shift mean correlates with the leaderboard far better than the clean score
 (Pearson 0.96 against 0.71; Spearman 0.70 against 0.80). Its slope is small (about 0.26 leaderboard
 points per shift-mean point), so the leaderboard does not consist of such shifts alone. With the
 flip-averaged export as a sixth point both correlate about equally (Pearson 0.90 for the shift mean,
 0.91 for the clean score; Spearman 0.83 and 0.89), because the readout raised the clean score more
-than the shift mean. The sixth point shares its weights with the fifth. Six points are a hint, not
-proof.
+than the shift mean. The sixth point shares its weights with the fifth. With the degraded-crops
+upload as a seventh point, the clean score correlates better than the shift mean (Pearson 0.97
+against 0.86; Spearman 0.93 and 0.89). Seven points are a hint, not proof.
 
 - The local scores ranked the first four uploads in the leaderboard's order. The degradation upload
   breaks it: its local scores are about those of the 1600-epoch upload (slightly lower by both), but
@@ -731,7 +739,10 @@ proof.
   0.64-0.645; it scored 0.6470 (4.6).
 - For the flip-averaged export we predicted 0.650-0.652; it scored 0.6743 (4.7). The last three
   uploads all scored 2-3 points above what the clean-score lines predicted.
-- Eight points are still weak evidence. More points, for example from the group's other methods scored
+- For the degraded-crops upload with the zoom export we predicted 0.685-0.700; it scored 0.7187
+  (4.12). Again the leaderboard gain (+4.4) is larger than the local one would suggest (+2.3 clean,
+  +2.1 shift mean against the flip-averaged upload).
+- Nine points are still weak evidence. More points, for example from the group's other methods scored
   with the same `challenge_score.py` and `shift_score.py`, would make the check stronger.
 
 ## 6. Open points and next steps
