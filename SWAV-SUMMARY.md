@@ -10,8 +10,8 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
   point plus three extra crops per image that are always degraded (`--degraded-crops 3`, 4.12),
   exported with `--zoom-average` (4.8). Against `degrade0.3-mask0.3`, paired over seeds 0-2: clean
   challenge score +1.6 (SE 0.2; 0.784), shift mean +1.3 (SE 0.4; 0.763); every seed gains on clean
-  images, and every shift gains. Seed 0 with the zoom export: 0.802 clean, 0.778 shift mean. Its
-  upload is pending. 800 epochs take 10-11 hours on an L40S.
+  images, and every shift gains. Seed 0 with the zoom export: 0.802 clean, 0.778 shift mean;
+  uploaded on 2026-12-04, leaderboard score pending. 800 epochs take 10-11 hours on an L40S.
 - **Previous best configuration: batch 128, constant learning rate, 800 epochs, degraded training
   crops and masked views (`--degrade-probability 0.3 --mask-ratio 0.3`).** Local challenge score
   0.768 over seeds 0-2. Against degradation alone it is about equal on clean images (+0.3, SE 0.1;
@@ -23,7 +23,8 @@ detailed log of the laptop phase (up to 2026-11-10); for everything later, this 
   On the leaderboard it added 2.7 points, more than the 0.3-0.5 we predicted (4.7). Pooling the raw
   feature maps instead of using the trained final layer is worse by 1-2.5 points. Averaging also
   over two enlarged centre crops (`--zoom-average`, 4.8) adds another 1.1 points (SE 0.1) clean and
-  0.8 (SE 0.1) on the shift mean: 0.789 and 0.767 with the same weights. Its upload is still pending.
+  0.8 (SE 0.1) on the shift mean: 0.789 and 0.767 with the same weights. It has no leaderboard
+  score of its own: the upload failed, and the next upload already used the newer weights of 4.12.
 - **Tried on top of the best configuration without gain (4.9-4.11):** patch-level Sinkhorn targets
   for the masked views (clean -1.0, shift mean -2.5), a ResNet9 with magnitude-preserving layers
   instead of BatchNorm (-2.1 and -4.6), and six instead of four local crops (+0.8, SE 0.6, below
@@ -530,9 +531,11 @@ Difference to the mirror-image average (4.7), paired by seed, in points (SE):
   unchanged; the export reproduces the study's scores exactly. The crops are enlarged with
   `F.interpolate(scale_factor=...)`; a fixed output `size` breaks the ONNX export of the adaptive
   pooling. Cost: the same weights and file size, six passes per image at inference.
-- Leaderboard: the seed-0 file is prepared (`uploads.json`). Prediction, fixed before the upload:
-  0.680-0.690; at least 0.678 supports the zoom readout, below 0.672 argues against it. The upload
-  failed on 2026-12-01 because of an error on the leaderboard side and is still pending.
+- Leaderboard: we prepared the seed-0 file with the prediction 0.680-0.690 (at least 0.678 would
+  support the zoom readout, below 0.672 argue against it). The upload failed on 2026-12-01 because
+  of an error on the leaderboard side. When uploads worked again, the run of 4.12 was ready, so we
+  uploaded its seed 0 with the zoom export instead. The zoom readout alone therefore has no
+  leaderboard score.
 
 ### 4.9 Patch-level targets for the masked views (`--patch-prototypes`, branch `patch-swav`, 2026-12-01)
 
@@ -646,9 +649,9 @@ CPU with the same scripts (which give the same scores as the cluster, 4.5 and 7)
   with three clean extra crops would tell; it was not run. Training longer alone did not help before
   (800 and 1600 epochs, section 4.2).
 - With the zoom export (4.8), seed 0 scores 0.802 clean and 0.778 on the shift mean, against 0.789
-  and 0.763 for `degrade0.3-mask0.3` seed 0 with the same export; `main.py` score 0.804. This file
-  is our next upload. Prediction, fixed before the upload: 0.685-0.700; below 0.675 would argue
-  against the run.
+  and 0.763 for `degrade0.3-mask0.3` seed 0 with the same export; `main.py` score 0.804. We uploaded
+  this file on 2026-12-04. Prediction, fixed before the upload: 0.685-0.700; below 0.675 would argue
+  against the run. Its leaderboard score is pending.
 - This is the recipe we hand in: the `main.py` defaults are now 800 epochs, `--degrade-probability
   0.3`, `--mask-ratio 0.3`, `--degraded-crops 3` and the zoom export (`--no-zoom-average` turns it
   off).
@@ -670,7 +673,7 @@ one record per upload (file hash, both local scores, the leaderboard score once 
 | 2026-11-20 | `b128-e800-degrade0.3`, seed 0 | 0.765 | 0.767 | 0.6397 |
 | 2026-11-21 | `b128-e800-degrade0.3-mask0.3`, seed 0 | 0.767 | 0.765 | 0.6470 |
 | 2026-11-30 | the same weights, exported with `--flip-average` | 0.779 | 0.777 | **0.6743** |
-| pending | the same weights, exported with `--zoom-average` (4.8) | 0.789 | 0.784 | Upload failed on the leaderboard side; retry pending |
+| 2026-12-04 | `b128-e800-degrade0.3-mask0.3-dview3`, seed 0, exported with `--zoom-average` (4.8, 4.12) | 0.802 | 0.804 | Pending |
 
 All files passed `test_submission.py` (13.3 MiB; the ResNet18 16.7 MiB). The 2026-11-12 seed was the best of six by local
 score; the 2026-11-13 seed was the first to finish; from 2026-11-16 on we upload seed 0 by rule. The
@@ -764,7 +767,8 @@ proof.
    that are always degraded help further (4.12). Open: the control with clean extra crops, and
    whether other strengths or kinds of degradation help.
 8. **Readout:** `--flip-average` helps locally and on the leaderboard (+2.7 with the same weights,
-   4.7); `--zoom-average` adds about one more local point (4.8). Its leaderboard score is pending.
+   4.7); `--zoom-average` adds about one more local point (4.8). It reached the leaderboard only
+   together with the degraded crops (4.12), so its share of a leaderboard gain cannot be separated.
 9. **Masked views (branch `masking`):** done for ratio 0.3 (4.6); the patch-level Sinkhorn targets
    hurt (4.9). Open: the control with two unmasked extra copies and other ratios.
 10. **Step-matched batch control:** open. Batch 32 for 200 epochs makes as many optimiser steps as
